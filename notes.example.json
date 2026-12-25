@@ -38,7 +38,7 @@
   {
     "id": "tutorial-privacy",
     "title": "100% Local & Private 🔒",
-    "content": "Your notes never leave your computer:\n\n• Fully offline desktop application\n• Automatically saved locally in %APPDATA%\\StickyNotes\n• Zero tracking, zero telemetry, zero cloud lock-in\n• Real-time backup protection",
+    "content": "Your notes never leave your computer:\n\n• Fully offline desktop application\n• Automatically saved on this PC\n• Zero tracking, zero telemetry, zero cloud lock-in\n• Real-time backup protection",
     "color": "mint",
     "tag": "privacy",
     "isFavorite": false,

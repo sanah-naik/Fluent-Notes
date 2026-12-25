@@ -1,47 +1,41 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
+const on = channel => callback => {
+  ipcRenderer.on(channel, (event, ...args) => callback(...args));
+};
+
 contextBridge.exposeInMainWorld('electronAPI', {
   isElectron: true,
-  setIgnoreMouseEvents: (ignore, options) => {
-    ipcRenderer.send('set-ignore-mouse-events', ignore, options);
-  },
-  quitApp: () => {
-    ipcRenderer.send('app-quit');
-  },
-  minimizeApp: () => {
-    ipcRenderer.send('app-minimize');
-  },
-  setAlwaysOnTop: (flag) => {
-    ipcRenderer.send('set-always-on-top', flag);
-  },
-  onNewNoteTrigger: (callback) => {
-    ipcRenderer.on('trigger-new-note', () => callback());
-  },
-  onResetDataTrigger: (callback) => {
-    ipcRenderer.on('trigger-reset-data', () => callback());
-  },
-  onToggleSoundTrigger: (callback) => {
-    ipcRenderer.on('trigger-toggle-sound', () => callback());
-  },
-  onToggleCollapse: (callback) => {
-    ipcRenderer.on('trigger-toggle-collapse', () => callback());
-  },
-  onToggleDockSide: (callback) => {
-    ipcRenderer.on('trigger-toggle-dock-side', () => callback());
-  },
-  saveNotesToDisk: (jsonString) => {
-    return ipcRenderer.invoke('save-notes-to-disk', jsonString);
-  },
-  getNotesFromDisk: () => {
-    return ipcRenderer.invoke('get-notes-from-disk');
-  },
-  saveStateToDisk: (jsonString) => {
-    return ipcRenderer.invoke('save-state-to-disk', jsonString);
-  },
-  getStateFromDisk: () => {
-    return ipcRenderer.invoke('get-state-from-disk');
-  },
-  onBeforeQuit: (callback) => {
-    ipcRenderer.on('app-before-quit', () => callback());
-  }
+
+  // Window
+  setIgnoreMouseEvents: (ignore, options) => ipcRenderer.send('set-ignore-mouse-events', ignore, options),
+  setAlwaysOnTop: flag => ipcRenderer.send('set-always-on-top', flag),
+  showWindow: () => ipcRenderer.send('show-window'),
+  finishCapture: () => ipcRenderer.send('finish-capture'),
+  quitApp: () => ipcRenderer.send('app-quit'),
+
+  // Notes, trash and session state
+  getNotesFromDisk: () => ipcRenderer.invoke('get-notes-from-disk'),
+  saveNotesToDisk: json => ipcRenderer.invoke('save-notes-to-disk', json),
+  saveNotesBeforeExit: json => ipcRenderer.sendSync('save-notes-before-exit', json),
+  getTrashFromDisk: () => ipcRenderer.invoke('get-trash-from-disk'),
+  saveTrashToDisk: json => ipcRenderer.invoke('save-trash-to-disk', json),
+  getStateFromDisk: () => ipcRenderer.invoke('get-state-from-disk'),
+  saveStateToDisk: json => ipcRenderer.invoke('save-state-to-disk', json),
+
+  // Settings
+  getSystemInfo: () => ipcRenderer.invoke('get-system-info'),
+  setAutoStart: flag => ipcRenderer.invoke('set-auto-start', flag),
+  setDisplay: id => ipcRenderer.invoke('set-display', id),
+  openDataFolder: () => ipcRenderer.invoke('open-data-folder'),
+
+  // Tray menu and global hotkeys
+  onNewNoteTrigger: on('trigger-new-note'),
+  onQuickCaptureTrigger: on('trigger-quick-capture'),
+  onClipTrigger: on('trigger-clip'),
+  onSearchTrigger: on('trigger-search'),
+  onSettingsTrigger: on('trigger-settings'),
+  onToggleSoundTrigger: on('trigger-toggle-sound'),
+  onToggleCollapse: on('trigger-toggle-collapse'),
+  onToggleDockSide: on('trigger-toggle-dock-side')
 });

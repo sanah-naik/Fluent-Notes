@@ -3,21 +3,11 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:">
   <title>Sticky Notes · Windows 11 Fluent</title>
   <meta name="description" content="Modern Windows 11 Fluent Design edge-docked sticky notes tool with Mica glassmorphism, instant slide-out peek, and seamless task management.">
   <link rel="stylesheet" href="styles.css">
-  <!-- Preload fonts: Segoe UI is native on Windows, with fallback to Inter/sans-serif -->
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <script>
-    if (window.location.protocol === 'file:' || window.location.search.includes('widget')) {
-      document.documentElement.classList.add('native-widget-mode');
-      document.addEventListener('DOMContentLoaded', () => {
-        document.body.classList.add('native-widget-mode');
-      });
-    }
-  </script>
+  <script src="boot.js"></script>
 </head>
 <body class="theme-dark wallpaper-bloom-dark">
 
@@ -134,15 +124,58 @@
     <!-- Fluent Undo Delete Toast Notification -->
     <div id="undo-toast" class="fluent-toast hidden" role="status" aria-live="polite">
       <div class="toast-content">
-        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
-          <polyline points="3 6 5 6 21 6"></polyline>
-          <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
-        </svg>
         <span id="undo-toast-message">Note deleted</span>
       </div>
       <button id="btn-undo-delete" class="toast-action-btn">Undo</button>
       <button id="btn-toast-dismiss" class="fluent-icon-btn small">✕</button>
     </div>
+
+    <!-- Quick capture -->
+    <section id="quick-capture" class="quick-capture hidden" aria-label="Quick capture">
+      <textarea id="quick-input" rows="1" placeholder="Catch a thought… try “call the bank tomorrow 3pm”" aria-label="Quick note"></textarea>
+      <div id="quick-reminder" class="quick-reminder hidden"><span></span><button id="btn-quick-no-reminder" class="fluent-icon-btn small" title="No reminder">✕</button></div>
+      <div class="quick-footer">
+        <span>Enter to save · Shift+Enter for a new line · Esc to close</span>
+        <button id="btn-quick-save" class="toast-action-btn">Save</button>
+      </div>
+    </section>
+
+    <!-- Due reminders -->
+    <div id="reminder-stack" class="reminder-stack"></div>
+
+    <!-- Settings -->
+    <section id="settings-panel" class="fluent-panel hidden" aria-label="Settings">
+      <div class="panel-header"><strong>Settings</strong><button class="fluent-icon-btn small panel-close" title="Close">✕</button></div>
+      <label class="panel-row"><span>Theme</span>
+        <select id="setting-theme"><option value="dark">Dark</option><option value="light">Light</option><option value="system">Same as Windows</option></select>
+      </label>
+      <label class="panel-row"><span>Dock side</span>
+        <select id="setting-side"><option value="right">Right edge</option><option value="left">Left edge</option></select>
+      </label>
+      <label class="panel-row desktop-only" id="setting-display-row"><span>Screen</span><select id="setting-display"></select></label>
+      <label class="panel-row"><span>Sounds</span><input type="checkbox" id="setting-sound"></label>
+      <label class="panel-row desktop-only"><span>Always on top</span><input type="checkbox" id="setting-ontop"></label>
+      <label class="panel-row desktop-only"><span>Start with Windows</span><input type="checkbox" id="setting-autostart"></label>
+      <div class="panel-hotkeys desktop-only">
+        <span><kbd>Ctrl+Alt+J</kbd> Quick capture</span>
+        <span><kbd>Ctrl+Alt+K</kbd> Save copied text</span>
+        <span><kbd>Ctrl+Alt+N</kbd> New note</span>
+        <span><kbd>Ctrl+Alt+F</kbd> Search</span>
+        <span><kbd>Ctrl+Alt+H</kbd> Hide or show dock</span>
+      </div>
+      <p id="hotkey-warning" class="panel-warning hidden"></p>
+      <div class="panel-actions">
+        <button id="btn-open-trash" class="panel-btn">🗑️ Recently deleted</button>
+        <button id="btn-open-folder" class="panel-btn desktop-only">📂 Notes folder</button>
+      </div>
+    </section>
+
+    <!-- Recently deleted -->
+    <section id="trash-panel" class="fluent-panel hidden" aria-label="Recently deleted">
+      <div class="panel-header"><strong>Recently deleted</strong><button class="fluent-icon-btn small panel-close" title="Close">✕</button></div>
+      <div id="trash-list" class="trash-list"></div>
+      <div class="panel-actions"><button id="btn-empty-trash" class="panel-btn danger">Empty</button></div>
+    </section>
 
     <!-- Minimized Right Edge Bezel Indicator (Vertical multi-colored indicator strip) -->
     <div id="edge-stack-indicator" class="edge-stack-indicator" title="Sticky notes docked">
@@ -233,6 +266,13 @@
           </svg>
         </button>
 
+        <button id="btn-dock-settings" class="win-fluent-fab mini" title="Settings &amp; Recently Deleted" aria-label="Settings">
+          <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2">
+            <line x1="4" y1="7" x2="20" y2="7"></line><circle cx="9" cy="7" r="2.5" fill="currentColor"></circle>
+            <line x1="4" y1="17" x2="20" y2="17"></line><circle cx="15" cy="17" r="2.5" fill="currentColor"></circle>
+          </svg>
+        </button>
+
         <button id="btn-dock-exit" class="win-fluent-fab mini danger" title="Exit Widget (Ctrl + Shift + Q)" aria-label="Exit Widget">
           <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.5">
             <line x1="18" y1="6" x2="6" y2="18"></line>
@@ -294,7 +334,7 @@
     </div>
 
     <!-- Windows 11 Fluent Note Editor Dialog / Modal Window -->
-    <div id="editor-overlay" class="editor-overlay hidden" aria-modal="true" role="dialog">
+    <div id="editor-overlay" class="editor-overlay hidden" role="dialog" aria-label="Note editor">
       <div class="fluent-window" id="editor-window">
         
         <!-- Windows 11 Fluent Caption Bar matching reference video -->
@@ -306,7 +346,7 @@
               <span class="caption-dot dot-maximize" id="btn-caption-maximize" title="Maximize / Restore Size"></span>
             </span>
             <!-- Live editable title input -->
-            <input type="text" id="note-title-input" class="win-editable-title" placeholder="Untitled note" maxlength="32" spellcheck="false">
+            <input type="text" id="note-title-input" class="win-editable-title" placeholder="Untitled note" maxlength="80" spellcheck="false">
           </div>
 
           <div class="win-caption-controls">
@@ -320,6 +360,12 @@
                 <path d="M9 21H3v-6"></path>
                 <path d="M21 3l-7 7"></path>
                 <path d="M3 21l7-7"></path>
+              </svg>
+            </button>
+            <button id="btn-reminder" class="win-caption-btn utility" title="Remind me" aria-label="Reminder">
+              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"></path>
+                <path d="M13.7 21a2 2 0 0 1-3.4 0"></path>
               </svg>
             </button>
             <button id="btn-favorite-note" class="win-caption-btn utility" title="Favorite / Star note" aria-label="Favorite">
@@ -375,6 +421,21 @@
             <span>🔄 Reset to Default</span>
           </button>
           <div class="size-tip">💡 Tip: Drag any border or corner to resize freely!</div>
+        </div>
+
+        <!-- Reminder Flyout -->
+        <div id="reminder-popover" class="editor-size-popover hidden">
+          <div class="size-popover-header">Remind me</div>
+          <button class="size-preset-btn" data-remind="hour">In 1 hour</button>
+          <button class="size-preset-btn" data-remind="evening">This evening (6 PM)</button>
+          <button class="size-preset-btn" data-remind="tomorrow">Tomorrow (9 AM)</button>
+          <button class="size-preset-btn" data-remind="week">In a week (9 AM)</button>
+          <div class="size-popover-divider"></div>
+          <div class="reminder-custom">
+            <input type="datetime-local" id="reminder-input" aria-label="Reminder date and time">
+            <button class="toast-action-btn" data-remind="custom">Set</button>
+          </div>
+          <button class="size-preset-reset-btn hidden" id="btn-reminder-clear">Remove reminder</button>
         </div>
 
         <!-- 8-Direction Drag-to-Resize Handles -->
@@ -454,6 +515,15 @@
                 <line x1="12" y1="15" x2="12" y2="3"></line>
               </svg>
             </button>
+
+            <!-- Tag -->
+            <select id="note-tag-select" class="win-tag-select" title="Tag" aria-label="Tag">
+              <option value="none">No tag</option>
+              <option value="work">💼 Work</option>
+              <option value="personal">🏠 Personal</option>
+              <option value="urgent">⚡ Urgent</option>
+              <option value="ideas">💡 Ideas</option>
+            </select>
           </div>
 
           <div id="note-body-input" class="win-note-textarea font-clean" contenteditable="true" spellcheck="false" role="textbox" aria-multiline="true" data-placeholder="Write your thoughts, to-dos, or notes here..."></div>
@@ -596,6 +666,8 @@
 
   </div>
 
+  <script src="note-format.js"></script>
+  <script src="quick-parse.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

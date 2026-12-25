@@ -1,34 +1,93 @@
-const { app, BrowserWindow, ipcMain, screen, Tray, Menu, nativeImage, globalShortcut } = require('electron');
+const { app, BrowserWindow, clipboard, ipcMain, screen, shell, Tray, Menu, globalShortcut } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const storage = require('./storage');
+
+// Automated tests run hidden, against a throwaway folder, without touching real notes
+const TEST_DIR = process.env.FLUENT_NOTES_TEST_DIR;
+if (TEST_DIR) app.setPath('userData', path.join(TEST_DIR, 'profile'));
+
+const HOTKEYS = [
+  { key: 'J', run: () => startCapture() },
+  { key: 'K', run: () => send('trigger-clip', false, clipboard.readText()) },
+  { key: 'N', run: () => send('trigger-new-note', true) },
+  { key: 'F', run: () => send('trigger-search', true) },
+  { key: 'H', run: () => send('trigger-toggle-collapse') }
+];
 
 let mainWindow = null;
 let tray = null;
+let displayId = null;
+let unavailableHotkeys = [];
+let beforeCapture = null;
 
-// Generate a crisp Windows 11 Fluent Sticky Note Tray Icon
-function createTrayIcon() {
-  const icoPath = path.join(__dirname, 'sticky_notes_cute.ico');
-  const fs = require('fs');
-  if (fs.existsSync(icoPath)) {
-    return nativeImage.createFromPath(icoPath);
+// --- Storage location: Development, Portable EXE and Installed package ---
+function getDataDir() {
+  if (TEST_DIR) return TEST_DIR;
+  if (process.env.PORTABLE_EXECUTABLE_DIR) return process.env.PORTABLE_EXECUTABLE_DIR;
+  return app.isPackaged ? app.getPath('userData') : __dirname;
+}
+
+function readState() {
+  try {
+    return fs.readFileSync(path.join(getDataDir(), 'app_state.json'), 'utf8');
+  } catch {
+    return null;
   }
-  const pngPath = path.join(__dirname, 'sticky_notes_cute.png');
-  if (fs.existsSync(pngPath)) {
-    return nativeImage.createFromPath(pngPath);
+}
+
+// --- Window ---
+function getTargetDisplay() {
+  return screen.getAllDisplays().find(d => d.id === displayId) || screen.getPrimaryDisplay();
+}
+
+/** Covers the chosen monitor's work area, so the taskbar stays free wherever it is docked. */
+function fitWindowToDisplay() {
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.setBounds(getTargetDisplay().workArea);
+}
+
+function send(channel, focus, ...args) {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (focus) {
+    mainWindow.show();
+    mainWindow.focus();
   }
-  return nativeImage.createEmpty();
+  mainWindow.webContents.send(channel, ...args);
+}
+
+/** Opens the quick capture box, remembering how things were so finishCapture can put them back. */
+function startCapture() {
+  if (!mainWindow) return;
+  if (!beforeCapture || !mainWindow.isFocused()) {
+    beforeCapture = { visible: mainWindow.isVisible(), focused: mainWindow.isFocused() };
+  }
+  send('trigger-quick-capture', true);
+}
+
+function finishCapture() {
+  const before = beforeCapture;
+  beforeCapture = null;
+  if (!before || !mainWindow || !mainWindow.isFocused() || (before.visible && before.focused)) return;
+  // Hiding a window makes Windows return the keyboard to the app that had it before
+  mainWindow.hide();
+  if (before.visible) mainWindow.showInactive();
+}
+
+function openInBrowser(url) {
+  if (/^https?:\/\//i.test(url)) shell.openExternal(url);
 }
 
 function createWindow() {
-  const primaryDisplay = screen.getPrimaryDisplay();
-  const { width, height } = primaryDisplay.workAreaSize;
+  try {
+    displayId = JSON.parse(readState()).displayId || null;
+  } catch {
+    displayId = null;
+  }
 
   mainWindow = new BrowserWindow({
     title: 'Sticky Notes',
-    width: width,
-    height: height,
-    x: 0,
-    y: 0,
+    ...getTargetDisplay().workArea,
+    show: !TEST_DIR,
     frame: false,
     transparent: true,
     alwaysOnTop: true,
@@ -38,7 +97,8 @@ function createWindow() {
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       nodeIntegration: false,
-      contextIsolation: true
+      contextIsolation: true,
+      backgroundThrottling: false // reminders must stay on time while hidden
     }
   });
 
@@ -46,268 +106,170 @@ function createWindow() {
   mainWindow.setAlwaysOnTop(true, 'screen-saver');
   mainWindow.setVisibleOnAllWorkspaces(true);
 
-  // Load index.html
-  mainWindow.loadFile('index.html');
-
-  // By default, make transparent regions click-through
+  // Transparent regions are click-through by default
   mainWindow.setIgnoreMouseEvents(true, { forward: true });
 
-  // Handle IPC mouse event toggle from renderer
-  ipcMain.on('set-ignore-mouse-events', (event, ignore, options) => {
-    const win = BrowserWindow.fromWebContents(event.sender);
-    if (win && !win.isDestroyed()) {
-      win.setIgnoreMouseEvents(ignore, options || { forward: true });
-    }
+  // Web links belong in the user's browser, never inside the widget
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    openInBrowser(url);
+    return { action: 'deny' };
+  });
+  mainWindow.webContents.on('will-navigate', (event, url) => {
+    event.preventDefault();
+    openInBrowser(url);
   });
 
-  ipcMain.on('app-quit', () => {
-    app.quit();
-  });
-
-  ipcMain.on('app-minimize', () => {
-    if (mainWindow) mainWindow.minimize();
-  });
-
-  ipcMain.on('set-always-on-top', (event, flag) => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.setAlwaysOnTop(Boolean(flag), flag ? 'screen-saver' : 'normal');
-    }
-  });
-
-  // Resolves safe writable storage path across Development, Portable EXE, and Installed Windows package
-  function getStoragePath(filename) {
-    if (process.env.PORTABLE_EXECUTABLE_DIR) {
-      return path.join(process.env.PORTABLE_EXECUTABLE_DIR, filename);
-    }
-    if (app.isPackaged) {
-      const userDir = app.getPath('userData');
-      if (!fs.existsSync(userDir)) {
-        try {
-          fs.mkdirSync(userDir, { recursive: true });
-        } catch (e) {}
-      }
-      return path.join(userDir, filename);
-    }
-    return path.join(__dirname, filename);
-  }
-
-  // Disk persistence IPC handlers with automatic backup protection
-  ipcMain.handle('save-notes-to-disk', (event, jsonString) => {
-    try {
-      const parsed = JSON.parse(jsonString);
-      if (Array.isArray(parsed)) {
-        const filePath = getStoragePath('notes.json');
-        fs.writeFileSync(filePath, jsonString, 'utf8');
-
-        // Automatically update persistent backup whenever valid notes are saved
-        if (parsed.length > 0) {
-          const backupPath = getStoragePath('notes_backup.json');
-          fs.writeFileSync(backupPath, jsonString, 'utf8');
-        }
-        return { success: true };
-      }
-      return { success: false, error: 'Invalid notes array' };
-    } catch (err) {
-      console.error('Failed to write notes.json:', err);
-      return { success: false, error: err.message };
-    }
-  });
-
-  ipcMain.handle('get-notes-from-disk', () => {
-    try {
-      const filePath = getStoragePath('notes.json');
-      if (fs.existsSync(filePath)) {
-        const content = fs.readFileSync(filePath, 'utf8').trim();
-        if (content && content !== '[]') {
-          const parsed = JSON.parse(content);
-          if (Array.isArray(parsed) && parsed.length > 0) {
-            return content;
-          }
-        }
-      }
-      // Automatic recovery from notes_backup.json if primary notes.json is missing or empty
-      const backupPath = getStoragePath('notes_backup.json');
-      if (fs.existsSync(backupPath)) {
-        const backupContent = fs.readFileSync(backupPath, 'utf8').trim();
-        if (backupContent) {
-          return backupContent;
-        }
-      }
-
-      // Check bundled / dev fallback
-      const devPath = path.join(__dirname, 'notes.json');
-      if (fs.existsSync(devPath)) {
-        const devContent = fs.readFileSync(devPath, 'utf8').trim();
-        if (devContent && devContent !== '[]') return devContent;
-      }
-
-      const examplePath = path.join(__dirname, 'notes.example.json');
-      if (fs.existsSync(examplePath)) {
-        const exampleContent = fs.readFileSync(examplePath, 'utf8').trim();
-        if (exampleContent) {
-          return exampleContent;
-        }
-      }
-      return null;
-    } catch (err) {
-      console.error('Failed to read notes.json:', err);
-      return null;
-    }
-  });
-
-  // App session state persistence (remembers exact note open, position, dock state)
-  ipcMain.handle('save-state-to-disk', (event, jsonString) => {
-    try {
-      const filePath = getStoragePath('app_state.json');
-      fs.writeFileSync(filePath, jsonString, 'utf8');
-      return { success: true };
-    } catch (err) {
-      console.error('Failed to write app_state.json:', err);
-      return { success: false, error: err.message };
-    }
-  });
-
-  ipcMain.handle('get-state-from-disk', () => {
-    try {
-      const filePath = getStoragePath('app_state.json');
-      if (fs.existsSync(filePath)) {
-        return fs.readFileSync(filePath, 'utf8');
-      }
-      return null;
-    } catch (err) {
-      console.error('Failed to read app_state.json:', err);
-      return null;
-    }
-  });
-
+  mainWindow.loadFile(path.join(__dirname, 'index.html'));
   mainWindow.on('closed', () => {
     mainWindow = null;
   });
 }
 
+// --- Start with Windows ---
+const legacyShortcut = () => path.join(app.getPath('appData'),
+  'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup', 'StickyNotesWidget.lnk');
+
+function loginItem() {
+  return {
+    path: process.env.PORTABLE_EXECUTABLE_FILE || process.execPath,
+    args: app.isPackaged ? [] : [`"${__dirname}"`]
+  };
+}
+
+function isAutoStartOn() {
+  // The .bat helper creates a Startup shortcut, so count that too
+  return app.getLoginItemSettings(loginItem()).openAtLogin || fs.existsSync(legacyShortcut());
+}
+
+function setAutoStart(enabled) {
+  app.setLoginItemSettings({ ...loginItem(), openAtLogin: enabled });
+  if (!enabled) fs.rmSync(legacyShortcut(), { force: true });
+}
+
+// --- IPC ---
+function attempt(label, action) {
+  try {
+    action();
+    return { success: true };
+  } catch (err) {
+    console.error(`${label} failed:`, err);
+    return { success: false, error: err.message };
+  }
+}
+
+function registerIpc() {
+  ipcMain.on('set-ignore-mouse-events', (event, ignore, options) => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    if (win && !win.isDestroyed()) win.setIgnoreMouseEvents(ignore, options || { forward: true });
+  });
+  ipcMain.on('finish-capture', finishCapture);
+  ipcMain.on('app-quit', () => app.quit());
+  ipcMain.on('set-always-on-top', (event, flag) => {
+    if (mainWindow) mainWindow.setAlwaysOnTop(Boolean(flag), flag ? 'screen-saver' : 'normal');
+  });
+  ipcMain.on('show-window', () => {
+    if (!mainWindow || TEST_DIR) return;
+    mainWindow.showInactive();
+    mainWindow.moveTop();
+  });
+
+  const saveNotes = json => attempt('Saving notes', () => storage.saveNotes(getDataDir(), json));
+  ipcMain.handle('save-notes-to-disk', (event, json) => saveNotes(json));
+  ipcMain.on('save-notes-before-exit', (event, json) => {
+    event.returnValue = saveNotes(json);
+  });
+  ipcMain.handle('get-notes-from-disk', () =>
+    storage.loadNotes(getDataDir(), path.join(__dirname, 'notes.example.json')));
+  ipcMain.handle('get-trash-from-disk', () => storage.loadTrash(getDataDir()));
+  ipcMain.handle('save-trash-to-disk', (event, json) =>
+    attempt('Saving deleted notes', () => storage.saveTrash(getDataDir(), json)));
+  ipcMain.handle('get-state-from-disk', () => readState());
+  ipcMain.handle('save-state-to-disk', (event, json) =>
+    attempt('Saving state', () => storage.writeAtomic(path.join(getDataDir(), 'app_state.json'), json)));
+
+  ipcMain.handle('get-system-info', () => {
+    const primary = screen.getPrimaryDisplay().id;
+    const current = getTargetDisplay().id;
+    return {
+      autoStart: isAutoStartOn(),
+      unavailableHotkeys,
+      displays: screen.getAllDisplays().map((d, i) => ({
+        id: d.id,
+        label: `Screen ${i + 1} (${d.size.width} × ${d.size.height})${d.id === primary ? ' · main' : ''}`,
+        current: d.id === current
+      }))
+    };
+  });
+  ipcMain.handle('set-auto-start', (event, flag) => {
+    const result = attempt('Changing start with Windows', () => setAutoStart(Boolean(flag)));
+    return { ...result, autoStart: isAutoStartOn() };
+  });
+  ipcMain.handle('set-display', (event, id) => {
+    displayId = id;
+    fitWindowToDisplay();
+  });
+  ipcMain.handle('open-data-folder', () => shell.openPath(getDataDir()));
+}
+
+// --- Tray ---
 function setupTray() {
   try {
-    const icoPath = path.join(__dirname, 'sticky_notes_cute.ico');
-    tray = new Tray(icoPath);
+    tray = new Tray(path.join(__dirname, 'sticky_notes_cute.ico'));
     tray.setToolTip('Sticky Notes');
-
-    const contextMenu = Menu.buildFromTemplate([
-      {
-        label: 'Sticky Notes (Fluent Widget)',
-        enabled: false
-      },
+    tray.setContextMenu(Menu.buildFromTemplate([
+      { label: 'Sticky Notes (Fluent Widget)', enabled: false },
       { type: 'separator' },
-      {
-        label: '➕ New Note (Ctrl+Alt+N)',
-        click: () => {
-          if (mainWindow) {
-            mainWindow.show();
-            mainWindow.webContents.send('trigger-new-note');
-          }
-        }
-      },
-      {
-        label: '🔄 Reload Widget',
-        click: () => {
-          if (mainWindow) {
-            mainWindow.reload();
-          }
-        }
-      },
+      { label: '⚡ Quick Capture (Ctrl+Alt+J)', click: startCapture },
+      { label: '📋 Save Copied Text (Ctrl+Alt+K)', click: () => send('trigger-clip', false, clipboard.readText()) },
+      { label: '➕ New Note (Ctrl+Alt+N)', click: () => send('trigger-new-note', true) },
+      { label: '🔍 Search Notes (Ctrl+Alt+F)', click: () => send('trigger-search', true) },
+      { type: 'separator' },
       {
         label: '👁️ Show / Hide Widget',
         click: () => {
-          if (mainWindow) {
-            if (mainWindow.isVisible()) {
-              mainWindow.hide();
-            } else {
-              mainWindow.show();
-            }
-          }
+          if (mainWindow) mainWindow.isVisible() ? mainWindow.hide() : mainWindow.show();
         }
       },
-      {
-        label: '📂 Collapse / Expand Dock (Ctrl+Alt+H)',
-        click: () => {
-          if (mainWindow) {
-            mainWindow.webContents.send('trigger-toggle-collapse');
-          }
-        }
-      },
-      {
-        label: '⇄ Switch Edge (Left / Right)',
-        click: () => {
-          if (mainWindow) {
-            mainWindow.webContents.send('trigger-toggle-dock-side');
-          }
-        }
-      },
-      {
-        label: '🔇 Toggle Mute / Sound',
-        click: () => {
-          if (mainWindow) {
-            mainWindow.webContents.send('trigger-toggle-sound');
-          }
-        }
-      },
+      { label: '📂 Collapse / Expand Dock (Ctrl+Alt+H)', click: () => send('trigger-toggle-collapse') },
+      { label: '⇄ Switch Edge (Left / Right)', click: () => send('trigger-toggle-dock-side') },
+      { label: '🔇 Toggle Mute / Sound', click: () => send('trigger-toggle-sound') },
+      { label: '🔄 Reload Widget', click: () => mainWindow && mainWindow.reload() },
       { type: 'separator' },
-      {
-        label: '❌ Exit Widget',
-        click: () => {
-          app.quit();
-        }
-      }
-    ]);
-
-    tray.setContextMenu(contextMenu);
-
+      { label: '⚙️ Settings', click: () => send('trigger-settings', true) },
+      { label: '❌ Exit Widget', click: () => app.quit() }
+    ]));
     tray.on('click', () => {
-      if (mainWindow) {
-        if (mainWindow.isVisible()) {
-          mainWindow.webContents.send('trigger-new-note');
-        } else {
-          mainWindow.show();
-        }
-      }
+      if (!mainWindow) return;
+      if (mainWindow.isVisible()) send('trigger-new-note', true);
+      else mainWindow.show();
     });
   } catch (err) {
     console.warn('Tray setup note:', err.message);
   }
 }
 
-app.whenReady().then(() => {
-  createWindow();
-  setupTray();
+// --- App lifecycle ---
+// Two copies running at once would overwrite each other's notes
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow) mainWindow.show();
+  });
 
-  // Register global hotkeys
-  globalShortcut.register('CommandOrControl+Alt+N', () => {
-    if (mainWindow) {
-      mainWindow.show();
-      mainWindow.webContents.send('trigger-new-note');
+  app.whenReady().then(() => {
+    registerIpc();
+    createWindow();
+    for (const event of ['display-added', 'display-removed', 'display-metrics-changed']) {
+      screen.on(event, fitWindowToDisplay);
     }
+    if (TEST_DIR) return;
+    setupTray();
+    unavailableHotkeys = HOTKEYS
+      .filter(h => !globalShortcut.register(`CommandOrControl+Alt+${h.key}`, h.run))
+      .map(h => `Ctrl+Alt+${h.key}`);
   });
 
-  globalShortcut.register('CommandOrControl+Alt+H', () => {
-    if (mainWindow) {
-      mainWindow.webContents.send('trigger-toggle-collapse');
-    }
-  });
-
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow();
-  });
-});
-
-app.on('before-quit', () => {
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.send('app-before-quit');
-  }
-});
-
-app.on('will-quit', () => {
-  globalShortcut.unregisterAll();
-});
-
-app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') app.quit();
-});
+  app.on('will-quit', () => globalShortcut.unregisterAll());
+  app.on('window-all-closed', () => app.quit());
+}
