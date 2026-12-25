@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert');
-const { parseReminder } = require('../quick-parse.js');
+const { parseReminder, nextRepeat } = require('../quick-parse.js');
 
 const NOW = new Date(2026, 11, 23, 10, 30).getTime(); // Wednesday 23 December 2026, 10:30
 const at = (y, mo, d, h, mi = 0) => new Date(y, mo - 1, d, h, mi).getTime();
@@ -48,8 +48,33 @@ test('weekdays and dates', () => {
 });
 
 test('ordinary text is left alone', () => {
-  for (const text of ['buy milk', 'cat sat on the mat', 'morning run plan', 'look at 5 houses', 'at 50% off', 'may be late',
+  for (const text of ['buy milk', 'every little helps', 'cat sat on the mat', 'morning run plan', 'look at 5 houses', 'at 50% off', 'may be late',
     'room 12', 'ratio 16:9', 'https://a.b/tomorrow/3pm', 'code 99:99', 'today 9am', '31 feb', '']) {
     assert.strictEqual(parseReminder(text, NOW), null, text);
   }
+});
+
+test('repeating reminders', () => {
+  const repeats = (input, time, repeat, text) => {
+    check(input, time, text);
+    assert.strictEqual(parseReminder(input, NOW).repeat, repeat, input);
+  };
+  repeats('vitamins every day 9pm', at(2026, 12, 23, 21), 'daily', 'vitamins');
+  repeats('vitamins every day', at(2026, 12, 24, 9), 'daily', 'vitamins');
+  repeats('every morning stretch', at(2026, 12, 24, 9), 'daily', 'stretch');
+  repeats('timesheet every friday 4pm', at(2026, 12, 25, 16), 'weekly', 'timesheet');
+  repeats('standup every weekday at 9:15', at(2026, 12, 24, 9, 15), 'weekdays', 'standup');
+  repeats('rent every month on the 1st', at(2027, 1, 1, 9), 'monthly', 'rent');
+  assert.strictEqual(parseReminder('call tomorrow 3pm', NOW).repeat, undefined);
+  assert.strictEqual(parseReminder('thank every one', NOW), null);
+});
+
+test('next repeat', () => {
+  const next = (from, repeat, now, day) => new Date(nextRepeat(from, repeat, now, day)).toString();
+  const is = (...args) => new Date(at(...args)).toString();
+  assert.strictEqual(next(at(2026, 12, 20, 9), 'daily', NOW), is(2026, 12, 24, 9));
+  assert.strictEqual(next(at(2026, 12, 25, 9), 'weekdays', at(2026, 12, 25, 9)), is(2026, 12, 28, 9));
+  assert.strictEqual(next(at(2026, 12, 16, 9), 'weekly', NOW), is(2026, 12, 30, 9));
+  assert.strictEqual(next(at(2027, 1, 31, 9), 'monthly', at(2027, 1, 31, 9)), is(2027, 2, 28, 9));
+  assert.strictEqual(next(at(2027, 2, 28, 9), 'monthly', at(2027, 2, 28, 9), 31), is(2027, 3, 31, 9));
 });

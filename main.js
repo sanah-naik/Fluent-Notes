@@ -2,6 +2,7 @@ const { app, BrowserWindow, clipboard, ipcMain, screen, shell, Tray, Menu, globa
 const path = require('path');
 const fs = require('fs');
 const storage = require('./storage');
+const activeApp = require('./active-app');
 
 // Automated tests run hidden, against a throwaway folder, without touching real notes
 const TEST_DIR = process.env.FLUENT_NOTES_TEST_DIR;
@@ -20,6 +21,7 @@ let tray = null;
 let displayId = null;
 let unavailableHotkeys = [];
 let beforeCapture = null;
+let stopWatching = null;
 
 // --- Storage location: Development, Portable EXE and Installed package ---
 function getDataDir() {
@@ -207,6 +209,13 @@ function registerIpc() {
   ipcMain.handle('set-display', (event, id) => {
     displayId = id;
     fitWindowToDisplay();
+  });
+  ipcMain.handle('list-open-apps', () => activeApp.listOpenApps());
+  ipcMain.on('watch-active-app', (event, flag) => {
+    if (stopWatching) stopWatching();
+    stopWatching = null;
+    // Only runs while at least one note is attached to an app
+    if (flag && !TEST_DIR) stopWatching = activeApp.watchActiveApp(exe => send('active-app-changed', false, exe));
   });
   ipcMain.handle('open-data-folder', () => shell.openPath(getDataDir()));
 }

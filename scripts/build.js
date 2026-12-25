@@ -35,6 +35,7 @@ const filesToCopy = [
   'main.js',
   'preload.js',
   'storage.js',
+  'active-app.js',
   'boot.js',
   'note-format.js',
   'quick-parse.js',
@@ -57,6 +58,14 @@ for (const file of filesToCopy) {
   if (fs.existsSync(src)) {
     fs.copyFileSync(src, dest);
   }
+}
+
+// The library used to see which app is in front, without its documentation and C sources
+for (const name of ['koffi', '@koromix/koffi-win32-x64']) {
+  fs.cpSync(path.join(ROOT_DIR, 'node_modules', name), path.join(resourcesApp, 'node_modules', name), {
+    recursive: true,
+    filter: src => !/[\\/]koffi[\\/](doc|vendor)$/.test(src) && !/\.(cc|hh|inc|asm|S|md)$/.test(src)
+  });
 }
 
 // Write a clean production package.json into resources/app

@@ -35,6 +35,7 @@
   - [The note editor](#the-note-editor)
   - [Checklists and formatting](#checklists-and-formatting)
   - [Reminders](#reminders)
+  - [Notes that follow your apps](#notes-that-follow-your-apps)
   - [Tags and search](#tags-and-search)
   - [Notes pinned to the desktop](#notes-pinned-to-the-desktop)
   - [Deleting and restoring](#deleting-and-restoring)
@@ -64,13 +65,14 @@
 | Feature | What you get |
 | :--- | :--- |
 | **Quick capture** | One hotkey, type, Enter. "Call the bank tomorrow 3pm" sets the reminder too |
+| **Notes that follow your apps** | Attach a note to Excel, Teams or any app, and it shows only while you use that app |
 | **Save copied text** | Turn text copied in any app into a note with one hotkey |
 | **Edge dock** | Notes appear as colored tabs on the left or right edge of the screen |
 | **Peek** | Hover over a tab to read the note without opening it |
 | **Click-through** | Empty areas around the dock don't block the apps behind it |
 | **Editor** | Movable, resizable window that saves as you type |
 | **Formatting** | Bold, italic, underline, strikethrough, nested bullets and checklists |
-| **Reminders** | Set a time on any note, then open, snooze or dismiss it when it is due |
+| **Reminders** | Once or repeating, on any note. Open, snooze or dismiss them when due |
 | **Tags and search** | Filter by tag, or search from any app with a hotkey |
 | **Pin to desktop** | Keep a note floating anywhere on the screen |
 | **Recently deleted** | Restore deleted notes for 30 days |
@@ -184,6 +186,9 @@ After saving, a message offers **Undo** for 6 seconds.
 | `dentist 5 jan 10am` | 5 January at 10 AM |
 | `movie tonight at 9` | Today at 9 PM |
 | `gym at 6` | The next 6 PM |
+| `vitamins every day 9pm` | Every day at 9 PM |
+| `timesheet every friday 4pm` | Every Friday at 4 PM |
+| `rent every month on the 1st` | The 1st of every month at 9 AM |
 
 - The time is left out of the title, but the note always keeps everything you typed.
 - A day without a time means 9 AM; "today" means 6 PM and "tonight" 8 PM.
@@ -232,6 +237,7 @@ Click a tab to open its note.
 - **Aa** switches between Segoe UI and a casual handwriting font.
 - **Copy** puts the note's plain text on the clipboard.
 - **Export** saves the note as a Markdown (`.md`) file with its title and formatting.
+- The window button attaches the note to an app.
 - The **tag** list sets the note's tag.
 - The footer has 12 colors: Yellow, Peach, Coral, Rose, Lilac, Lavender, Blue, Seafoam, Mint, Pistachio, Vanilla and Slate.
 - **Delete**, **Save Note** and **Close & Dock** are at the bottom.
@@ -276,7 +282,8 @@ Click a tab to open its note.
 | In a week | 9 AM, seven days from now |
 | Your own | Pick a date and time, then click **Set** |
 
-3. ⏰ appears on the tab, and the preview shows the time.
+3. To make it repeat, choose **Every day**, **Weekdays**, **Every week** or **Every month** before picking the time. You can also change this later.
+4. ⏰ appears on the tab, and the preview shows the time.
 
 When it is due, a card appears at the top of the screen, even if you hid the widget from the tray:
 
@@ -284,9 +291,32 @@ When it is due, a card appears at the top of the screen, even if you hid the wid
 - **Snooze 10 min** asks again in ten minutes.
 - **Dismiss** clears the reminder.
 
-The card stays until you answer it, even after a restart. To cancel a reminder early, click the bell and choose **Remove reminder**.
+The card stays until you answer it, even after a restart. A repeating reminder moves to its next time when you open or dismiss it. Snoozing once doesn't change its usual time, and missed repeats appear only once. A monthly reminder for the 31st uses the last day of shorter months.
 
-Fluent Notes must be running for reminders to appear. Anything missed is shown at the next start. Reminders don't repeat, and they appear in the app rather than as Windows notifications.
+To cancel a reminder early, click the bell and choose **Remove reminder**.
+
+Fluent Notes must be running for reminders to appear. Anything missed is shown at the next start. Reminders appear in the app rather than as Windows notifications.
+
+### Notes that follow your apps
+
+Attach a note to an app and it appears only while you're using that app. Keep invoice steps with Excel, or meeting notes with Teams.
+
+1. Open the app you want, then open the note.
+2. Click the window button in the note's toolbar.
+3. Choose the app from the list. Choose **Always** to undo it.
+
+What to expect:
+
+- When you switch to the app, its notes move to the top of the dock. When you leave, they step aside.
+- If the note is pinned to the desktop, the pinned card comes and goes too.
+- **+2** under the tabs means two notes belong to other apps. Click it to show them for now.
+- Search and tag filters always look through every note.
+- Reminders appear whichever app you're in.
+- Clicking the dock or the taskbar doesn't hide the notes for the app you were using.
+
+It matches the whole app, not a single file or website: a note attached to Chrome shows for every page in Chrome.
+
+**Privacy.** Fluent Notes checks only the program's name, such as `excel.exe`, and never looks at window titles or contents. It checks only while at least one note is attached to an app. The app's name is saved in that note and nowhere else.
 
 ### Tags and search
 
@@ -428,7 +458,7 @@ Emptying **Recently deleted** does not remove older copies of a note from `backu
 | Command | What it does |
 | :--- | :--- |
 | `npm start` | Runs the app |
-| `npm test` | Runs the unit tests for note text, storage and time phrases |
+| `npm test` | Runs the unit tests |
 | `npm run test:app` | Drives the real app in hidden windows, using temporary data |
 | `npm run build` | Builds the app folder and zip in `dist/` |
 | `npm run package:portable` | Builds a single portable `.exe` with electron-builder |
@@ -450,6 +480,7 @@ Run `npm run web` and open `http://localhost:8080`. It shows the app on a simula
 
 ```
 main.js ──── storage.js        Windows integration and files on disk
+   │   └──── active-app.js     Which app is in front
    │
 preload.js                     The only bridge between the two sides
    │
@@ -462,6 +493,7 @@ app.js ───── note-format.js    Everything you see, and the note text m
 | `main.js` | Window, tray, global hotkeys, screens, start with Windows |
 | `preload.js` | Exposes a small, fixed set of actions as `window.electronAPI` |
 | `storage.js` | Safe saving, backups, recovery and trash |
+| `active-app.js` | Sees which app is in front, using the [Koffi](https://koffi.dev/) library to call Windows |
 | `note-format.js` | Parses, edits and renders note text; has no page or Electron code |
 | `quick-parse.js` | Finds times such as "tomorrow 3pm" in quick notes |
 | `app.js` | Dock, preview, editor, pinned notes, reminders and settings |
@@ -589,6 +621,15 @@ app.js ───── note-format.js    Everything you see, and the note text m
 | `showUndoToast`, `hideUndoToast`, `runUndo` | The short message with its Undo button |
 | `saveTrash`, `restoreFromTrash`, `renderTrash` | Save, restore and list deleted notes |
 
+**Notes that follow apps**
+
+| Function | Purpose |
+| :--- | :--- |
+| `isInActiveApp` | Decides whether a note belongs on screen now |
+| `updateAppWatching`, `onActiveAppChanged` | Start or stop watching, and react to a change |
+| `renderOtherAppsPill` | Shows how many notes belong to other apps |
+| `updateAppUI`, `renderAppList` | The app button and its list |
+
 **Quick capture**
 
 | Function | Purpose |
@@ -603,10 +644,13 @@ app.js ───── note-format.js    Everything you see, and the note text m
 
 | Function | Purpose |
 | :--- | :--- |
-| `setReminder` | Sets, changes or removes a reminder |
+| `setReminder`, `reminderFields`, `onReminderChanged` | Set, change or remove a reminder |
+| `finishReminder` | Clears a reminder, or moves a repeating one to its next time |
+| `snoozeReminder` | Asks again in ten minutes |
 | `checkReminders` | Runs every 5 seconds and shows a card for each one due |
 | `reminderPreset` | Works out times such as "tomorrow at 9 AM" |
-| `updateReminderUI`, `formatReminder`, `toLocalInputValue` | Show the reminder in the editor |
+| `closeEditorPopovers` | Closes the menus in the note window |
+| `updateReminderUI`, `formatReminder`, `describeReminder`, `toLocalInputValue` | Show the reminder in the editor |
 
 **Settings and startup**
 
@@ -649,6 +693,7 @@ A note is handled as a list of lines. Each line has a type (`text`, `bullet` or 
 | Function | Purpose |
 | :--- | :--- |
 | `parseReminder` | Returns the time found and the text without it, or nothing |
+| `nextRepeat` | Works out the next time for a repeating reminder |
 | `findDay` | Finds words such as "tomorrow", "friday" or "5 jan" |
 | `findClock` | Finds times such as "3pm", "15:00" or "at 6" |
 | `dayAfter` | Works out a date a number of days ahead |
@@ -666,6 +711,20 @@ A note is handled as a list of lines. Each line has a type (`text`, `bullet` or 
 | `loadNotes` | Loads notes, recovering from backups if needed |
 | `keepDailyBackup`, `dailyBackups` | Create daily copies, keep 14, and list them |
 | `saveTrash`, `loadTrash` | Store deleted notes and leave out those older than 30 days |
+
+</details>
+
+<details>
+<summary><strong><code>active-app.js</code></strong>: which app is in front</summary>
+
+| Function | Purpose |
+| :--- | :--- |
+| `windows` | Connects to the Windows functions it needs, once |
+| `classOf`, `pidOf`, `exeOf` | Find a window's kind, process and program name |
+| `getActiveApp` | The program in front, ignoring the taskbar and Fluent Notes itself |
+| `listOpenApps` | Programs with an open window, for the list in the editor |
+| `watchActiveApp` | Checks every 0.4 seconds and reports changes |
+| `friendlyName` | Turns `winword.exe` into "Word" |
 
 </details>
 
@@ -706,6 +765,8 @@ The page has no direct access to files or Node.js. It can only call these action
 | `getSystemInfo` | `get-system-info` | Screens, start with Windows, unavailable hotkeys |
 | `setAutoStart` | `set-auto-start` | Change start with Windows |
 | `setDisplay` | `set-display` | Move to another screen |
+| `listOpenApps` | `list-open-apps` | Programs that are open now |
+| `watchActiveApp` | `watch-active-app` | Start or stop watching the app in front |
 | `openDataFolder` | `open-data-folder` | Open the notes folder |
 | `setIgnoreMouseEvents` | `set-ignore-mouse-events` | Turn click-through on or off |
 | `setAlwaysOnTop` | `set-always-on-top` | Change always on top |
@@ -716,6 +777,7 @@ The page has no direct access to files or Node.js. It can only call these action
 | Event from the tray or a hotkey | Message |
 | :--- | :--- |
 | `onNewNoteTrigger` | `trigger-new-note` |
+| `onActiveAppChanged` | `active-app-changed` (with the program name) |
 | `onQuickCaptureTrigger` | `trigger-quick-capture` |
 | `onClipTrigger` | `trigger-clip` (with the copied text) |
 | `onSearchTrigger` | `trigger-search` |
@@ -757,6 +819,9 @@ The page has no direct access to files or Node.js. It can only call these action
 | `customSize` | Editor size for this note |
 | `fontStyle` | `clean` or `casual` |
 | `reminderAt` | Optional. When the reminder is due |
+| `reminderRepeat` | Optional. `daily`, `weekdays`, `weekly` or `monthly` |
+| `reminderDay`, `reminderBase` | Day of the month, and the usual time while snoozed |
+| `app` | Optional. App the note follows, such as `{ "exe": "excel.exe", "name": "Excel" }` |
 | `updatedAt` | Last change |
 
 Times are in milliseconds since 1970. Styles are `b`, `i`, `u` and `s`, so "today" is bold in the example. Offsets count from the start of the line's text, after any bullet or checkbox. Keeping styles separate means characters such as `*` in a note are never changed.
@@ -786,17 +851,18 @@ Times are in milliseconds since 1970. Styles are `b`, `i`, `u` and `s`, so "toda
 
 | Command | Covers |
 | :--- | :--- |
-| `npm test` | 26 tests of note text, storage and time phrases: formatting, pasting, lists, links, export, damaged files, backups and trash |
-| `npm run test:app` | 23 tests of the real app: typing, saving, quick capture, undo, tags, pins, click-through, search, reminders, settings and restart |
+| `npm test` | 30 tests of note text, storage, time phrases and app detection: formatting, pasting, lists, links, export, damaged files, backups and trash |
+| `npm run test:app` | 25 tests of the real app: typing, saving, quick capture, app notes, undo, tags, pins, click-through, search, reminders, settings and restart |
 
-The app tests use a temporary folder, so your own notes are never touched. They don't cover global hotkeys, returning to the previous app after quick capture, several screens, or switching start with Windows; check those by hand.
+The app tests use a temporary folder, so your own notes are never touched. They don't cover switching between real apps, global hotkeys, returning to the previous app after quick capture, several screens, or switching start with Windows; check those by hand.
 
 ### Known limits
 
 - Notes don't sync between computers and aren't encrypted.
 - Images can't be added to notes.
 - Only Windows is supported and tested.
-- Reminders need the app to be running and don't repeat.
+- Reminders need the app to be running.
+- Notes can follow an app, but not a single website or file.
 - The global hotkeys can't be changed in settings.
 
 ### Contributing
