@@ -8,6 +8,9 @@ yarn-error.log*
 notes.json
 notes_backup.json
 app_state.json
+trash.json
+notes.corrupt-*.json
+backups/
 
 # Logs & temporary files
 *.log

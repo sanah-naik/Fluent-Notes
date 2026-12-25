@@ -6,6 +6,8 @@
   "main": "main.js",
   "scripts": {
     "start": "electron .",
+    "test": "node --test test/note-format.test.js test/storage.test.js test/quick-parse.test.js",
+    "test:app": "node test/run-app-tests.js",
     "web": "python -m http.server 8080",
     "build": "node scripts/build.js",
     "package": "node scripts/build.js",
@@ -44,6 +46,10 @@
     "files": [
       "main.js",
       "preload.js",
+      "storage.js",
+      "boot.js",
+      "note-format.js",
+      "quick-parse.js",
       "app.js",
       "index.html",
       "styles.css",

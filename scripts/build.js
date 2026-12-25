@@ -34,6 +34,10 @@ fs.mkdirSync(resourcesApp, { recursive: true });
 const filesToCopy = [
   'main.js',
   'preload.js',
+  'storage.js',
+  'boot.js',
+  'note-format.js',
+  'quick-parse.js',
   'app.js',
   'index.html',
   'styles.css',
@@ -42,7 +46,8 @@ const filesToCopy = [
   'tray_icon.ico',
   'tray_icon.png',
   'notes.example.json',
-  'README.md'
+  'README.md',
+  'LICENSE'
 ];
 
 console.log('📄 Copying production application assets...');

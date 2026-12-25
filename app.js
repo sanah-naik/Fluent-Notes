@@ -47,7 +47,7 @@
     {
       id: "tutorial-privacy",
       title: "100% Local & Private 🔒",
-      content: "Your notes never leave your computer:\n\n• Fully offline desktop application\n• Automatically saved locally in %APPDATA%\\StickyNotes\n• Zero tracking, zero telemetry, zero cloud lock-in\n• Real-time backup protection",
+      content: "Your notes never leave your computer:\n\n• Fully offline desktop application\n• Automatically saved on this PC\n• Zero tracking, zero telemetry, zero cloud lock-in\n• Real-time backup protection",
       color: "mint",
       tag: "privacy",
       isFavorite: false,
@@ -108,8 +108,6 @@
   const btnResetNoteSize = document.getElementById('btn-reset-note-size');
   const editorResizeGrip = document.getElementById('editor-resize-grip');
   const btnDeleteNote = document.getElementById('btn-delete-note');
-  const btnCompleteNote = document.getElementById('btn-complete-note');
-  const completeBtnText = document.getElementById('complete-btn-text');
   const btnCloseNote = document.getElementById('btn-close-note');
   const paletteSwatches = document.querySelectorAll('.palette-swatch');
 
@@ -147,6 +145,58 @@
   const clockDate = document.getElementById('clock-date');
   const trayNoteCount = document.getElementById('tray-note-count');
   const taskbarStickyApp = document.getElementById('taskbar-sticky-app');
+
+  // --- Click-Through (desktop app only) ---
+  // The window covers the screen, so it only takes the mouse while the pointer is over something of ours.
+  const isElectron = !!(window.electronAPI && window.electronAPI.isElectron);
+  const INTERACTIVE = '#win-edge-dock, #dock-expand-pill, #peek-card, #editor-window, #quick-capture, .pinned-note-card, .fluent-toast, .fluent-panel';
+  let isClickThrough = true;
+  let pointerX = -1;
+  let pointerY = -1;
+
+  function refreshClickThrough() {
+    if (!isElectron) return;
+    const under = pointerX < 0 ? null : document.elementFromPoint(pointerX, pointerY);
+    const ignore = !(under && under.closest(INTERACTIVE));
+    if (ignore === isClickThrough) return;
+    isClickThrough = ignore;
+    if (ignore) window.electronAPI.setIgnoreMouseEvents(true, { forward: true });
+    else window.electronAPI.setIgnoreMouseEvents(false);
+  }
+
+  /** For changes that animate: check now and again once the movement has finished. */
+  function refreshClickThroughSoon() {
+    refreshClickThrough();
+    setTimeout(refreshClickThrough, 320);
+  }
+
+  window.addEventListener('mousemove', (e) => {
+    pointerX = e.clientX;
+    pointerY = e.clientY;
+    if (!e.buttons) refreshClickThrough(); // never let go in the middle of a drag
+  }, true);
+  window.addEventListener('mouseup', () => setTimeout(refreshClickThrough), true);
+
+  // Redrawing the tabs between mouse down and mouse up would swallow the click, so wait for the release
+  let isPointerDown = false;
+  let isRenderPending = false;
+
+  function renderDockTabsSafely() {
+    if (isPointerDown) isRenderPending = true;
+    else renderDockTabs();
+  }
+
+  function releasePointer() {
+    isPointerDown = false;
+    if (!isRenderPending) return;
+    isRenderPending = false;
+    setTimeout(renderDockTabs);
+  }
+
+  window.addEventListener('mousedown', () => { isPointerDown = true; }, true);
+  window.addEventListener('mouseup', releasePointer, true);
+  window.addEventListener('dragend', releasePointer, true);
+  window.addEventListener('blur', releasePointer);
 
   // --- Edge Dock Positioning & Collapse Management ---
   let currentDockSide = localStorage.getItem('win11_sticky_dock_side') || 'right';
@@ -208,10 +258,7 @@
     winEdgeDock.style.transform = '';
     hidePeekCard();
     if (dockExpandPill) dockExpandPill.classList.remove('hidden');
-    if (window.electronAPI && window.electronAPI.isElectron) {
-      // Free the entire region behind the dock for 100% click-through access!
-      window.electronAPI.setIgnoreMouseEvents(true, { forward: true });
-    }
+    refreshClickThroughSoon();
     appState.isDockCollapsed = true;
     saveAppState();
     playFluentSound('click');
@@ -226,9 +273,7 @@
       winEdgeDock.style.transform = '';
     }
     if (dockExpandPill) dockExpandPill.classList.add('hidden');
-    if (window.electronAPI && window.electronAPI.isElectron) {
-      window.electronAPI.setIgnoreMouseEvents(false);
-    }
+    refreshClickThroughSoon();
     appState.isDockCollapsed = false;
     saveAppState();
     playFluentSound('click');
@@ -240,6 +285,21 @@
     } else {
       collapseDock();
     }
+  }
+
+  function setDockSide(side) {
+    applyDockSide(side);
+    hidePeekCard();
+    saveAppState();
+    playFluentSound('click');
+    refreshClickThroughSoon();
+  }
+
+  function positionDock(top) {
+    const maxTop = Math.max(10, window.innerHeight - winEdgeDock.offsetHeight - 10);
+    winEdgeDock.style.top = `${Math.max(10, Math.min(top, maxTop))}px`;
+    winEdgeDock.style.transform = 'none';
+    winEdgeDock.classList.add('is-custom-top');
   }
 
   // Vertical dragging of the edge dock
@@ -274,15 +334,7 @@
   window.addEventListener('mousemove', (e) => {
     if (!isDraggingDock) return;
     e.preventDefault();
-    const deltaY = e.clientY - dockDragStartY;
-    let newTop = dockInitialTop + deltaY;
-    const minTop = 10;
-    const maxTop = Math.max(10, window.innerHeight - winEdgeDock.offsetHeight - 10);
-    newTop = Math.max(minTop, Math.min(newTop, maxTop));
-
-    winEdgeDock.style.top = `${newTop}px`;
-    winEdgeDock.style.transform = 'none';
-    winEdgeDock.classList.add('is-custom-top');
+    positionDock(dockInitialTop + e.clientY - dockDragStartY);
   });
 
   window.addEventListener('mouseup', () => {
@@ -294,21 +346,7 @@
     saveAppState();
   });
 
-  const dockHeader = document.getElementById('dock-header');
-  if (dockHeader) {
-    dockHeader.addEventListener('mouseenter', () => {
-      if (window.electronAPI && window.electronAPI.isElectron) {
-        window.electronAPI.setIgnoreMouseEvents(false);
-      }
-    });
-  }
-
   if (btnDockCollapse) {
-    btnDockCollapse.addEventListener('mouseenter', () => {
-      if (window.electronAPI && window.electronAPI.isElectron) {
-        window.electronAPI.setIgnoreMouseEvents(false);
-      }
-    });
     btnDockCollapse.addEventListener('pointerdown', (e) => {
       e.stopPropagation();
     });
@@ -328,29 +366,12 @@
       e.stopPropagation();
       expandDock();
     });
-    dockExpandPill.addEventListener('mouseenter', () => {
-      if (window.electronAPI && window.electronAPI.isElectron) {
-        window.electronAPI.setIgnoreMouseEvents(false);
-      }
-    });
-    dockExpandPill.addEventListener('mouseleave', () => {
-      if (isDockCollapsed && editorOverlay.classList.contains('hidden')) {
-        if (window.electronAPI && window.electronAPI.isElectron) {
-          window.electronAPI.setIgnoreMouseEvents(true, { forward: true });
-        }
-      }
-    });
   }
 
   if (btnToggleDockSide) {
     btnToggleDockSide.addEventListener('click', (e) => {
       e.stopPropagation();
-      const newSide = currentDockSide === 'right' ? 'left' : 'right';
-      applyDockSide(newSide);
-      appState.dockSide = newSide;
-      saveAppState();
-      playFluentSound('click');
-      showEditorSaveToast(newSide === 'left' ? '⇄ Dock moved to Left Edge' : '⇄ Dock moved to Right Edge');
+      setDockSide(currentDockSide === 'right' ? 'left' : 'right');
     });
   }
 
@@ -361,20 +382,6 @@
       toggleDockCollapse();
     }
   });
-
-  function expandNativeWindow() {
-    if (isNativeWidget && window.pywebview && window.pywebview.api && window.pywebview.api.expand_from_edge) {
-      window.pywebview.api.expand_from_edge(currentDockSide);
-    }
-  }
-
-  function collapseNativeWindow() {
-    if (editorOverlay.classList.contains('hidden')) {
-      if (isNativeWidget && window.pywebview && window.pywebview.api && window.pywebview.api.dock_to_edge) {
-        window.pywebview.api.dock_to_edge(currentDockSide);
-      }
-    }
-  }
 
   // --- Sound Effects (Synthesized via Web Audio API - Zero External Dependencies) ---
   function playFluentSound(type = 'click') {
@@ -475,7 +482,10 @@
     dockTop: null,
     isDockCollapsed: false,
     isSoundEnabled: isSoundEnabled,
-    currentTagFilter: 'all'
+    currentTagFilter: 'all',
+    theme: 'dark',
+    isAlwaysOnTop: true,
+    displayId: null
   };
 
   function saveAppState() {
@@ -529,14 +539,10 @@
     }
 
     // 2b. Restore dock vertical position
-    if (typeof appState.dockTop === 'number') {
-      const minTop = 10;
-      const maxTop = Math.max(10, window.innerHeight - winEdgeDock.offsetHeight - 10);
-      const topVal = Math.max(minTop, Math.min(appState.dockTop, maxTop));
-      winEdgeDock.style.top = `${topVal}px`;
-      winEdgeDock.style.transform = 'none';
-      winEdgeDock.classList.add('is-custom-top');
-    }
+    if (typeof appState.dockTop === 'number') positionDock(appState.dockTop);
+
+    applyTheme(appState.theme);
+    if (isElectron && !appState.isAlwaysOnTop) setAlwaysOnTop(false);
 
     // 2c. Restore collapsed state if user had collapsed it
     if (appState.isDockCollapsed) {
@@ -546,13 +552,6 @@
     // 3. Restore tag filter
     if (appState.currentTagFilter && dockTagChips) {
       currentTagFilter = appState.currentTagFilter;
-      dockTagChips.querySelectorAll('.tag-chip').forEach(chip => {
-        if (chip.dataset.tag === currentTagFilter) {
-          chip.classList.add('active');
-        } else {
-          chip.classList.remove('active');
-        }
-      });
       renderDockTabs();
     }
 
@@ -605,7 +604,7 @@
       const stored = localStorage.getItem('win11_sticky_notes_data');
       if (stored) {
         const parsed = JSON.parse(stored);
-        if (Array.isArray(parsed) && parsed.length > 0) {
+        if (Array.isArray(parsed)) {
           notes = parsed;
         } else {
           notes = JSON.parse(JSON.stringify(DEFAULT_NOTES));
@@ -617,106 +616,55 @@
       console.warn('Failed to load local notes, using defaults', e);
       notes = JSON.parse(JSON.stringify(DEFAULT_NOTES));
     }
-    syncWithDiskApi();
+    try {
+      trash = JSON.parse(localStorage.getItem('win11_sticky_trash')) || [];
+    } catch (e) {
+      trash = [];
+    }
+    syncWithDisk();
   }
 
-  function syncWithDiskApi() {
-    // Electron environment: fetch persisted notes and state directly from disk
-    if (window.electronAPI && window.electronAPI.getNotesFromDisk) {
-      window.electronAPI.getNotesFromDisk().then(diskData => {
-        if (diskData) {
-          try {
-            const parsed = JSON.parse(diskData);
-            if (Array.isArray(parsed) && parsed.length > 0) {
-              notes = parsed;
-              localStorage.setItem('win11_sticky_notes_data', diskData);
-              renderDockTabs();
-            }
-          } catch (e) {
-            console.error('Failed to parse notes from disk:', e);
-          }
+  /** In the desktop app the files on disk are the source of truth. */
+  async function syncWithDisk() {
+    if (window.electronAPI) {
+      try {
+        const diskNotes = await window.electronAPI.getNotesFromDisk();
+        if (diskNotes) {
+          notes = JSON.parse(diskNotes);
+          localStorage.setItem('win11_sticky_notes_data', diskNotes);
         }
-        isDiskReady = true;
-
-        // Fetch state from disk
-        if (window.electronAPI.getStateFromDisk) {
-          window.electronAPI.getStateFromDisk().then(diskState => {
-            if (diskState) {
-              try {
-                const parsedState = JSON.parse(diskState);
-                if (parsedState && typeof parsedState === 'object') {
-                  appState = { ...appState, ...parsedState };
-                  localStorage.setItem('win11_sticky_app_state', diskState);
-                }
-              } catch (e) {
-                console.error('Failed to parse state from disk:', e);
-              }
-            }
-            restorePreviousSession();
-          }).catch(() => restorePreviousSession());
-        } else {
-          restorePreviousSession();
-        }
-      }).catch(err => {
+        trash = await window.electronAPI.getTrashFromDisk();
+        const diskState = await window.electronAPI.getStateFromDisk();
+        if (diskState) appState = { ...appState, ...JSON.parse(diskState) };
+      } catch (err) {
         console.warn('Disk sync error:', err);
-        isDiskReady = true;
-        restorePreviousSession();
-      });
-      return;
+      }
     }
-
-    if (window.pywebview && window.pywebview.api && window.pywebview.api.get_notes) {
-      window.pywebview.api.get_notes().then(diskData => {
-        if (diskData) {
-          try {
-            const parsed = JSON.parse(diskData);
-            if (Array.isArray(parsed) && parsed.length > 0) {
-              notes = parsed;
-              localStorage.setItem('win11_sticky_notes_data', diskData);
-              renderDockTabs();
-            }
-          } catch (err) {
-            console.error('Failed to parse notes from disk:', err);
-          }
-        }
-        isDiskReady = true;
-        restorePreviousSession();
-      }).catch(err => {
-        console.warn('Disk sync error:', err);
-        isDiskReady = true;
-        restorePreviousSession();
-      });
-      return;
-    }
-
-    // Browser fallback
     isDiskReady = true;
+    renderDockTabs();
     restorePreviousSession();
+    checkReminders();
   }
 
-  window.addEventListener('pywebviewready', () => {
-    syncWithDiskApi();
-  });
-
-  function saveNotes() {
+  /** Resolves to true once the notes are safely stored, and tells the user when they are not. */
+  async function saveNotes() {
     try {
       const jsonStr = JSON.stringify(notes);
       localStorage.setItem('win11_sticky_notes_data', jsonStr);
 
       // SAFETY GUARD: NEVER write to physical disk before disk read is complete!
-      if (!isDiskReady) {
-        console.warn('Suppressing save to disk because disk sync is not ready yet');
-        return;
-      }
+      if (!isDiskReady) return false;
 
-      // Persist directly to physical notes.json on disk via Electron IPC
-      if (window.electronAPI && window.electronAPI.saveNotesToDisk) {
-        window.electronAPI.saveNotesToDisk(jsonStr);
-      } else if (window.pywebview && window.pywebview.api && window.pywebview.api.save_notes) {
-        window.pywebview.api.save_notes(jsonStr);
+      if (window.electronAPI) {
+        const result = await window.electronAPI.saveNotesToDisk(jsonStr);
+        if (!result.success) throw new Error(result.error);
       }
+      return true;
     } catch (e) {
       console.error('Failed to persist notes to storage', e);
+      updateSaveStatus('Not saved!', true);
+      showEditorSaveToast('Could not save to disk. Copy your text before closing.');
+      return false;
     }
   }
 
@@ -729,7 +677,10 @@
       return `Updated ${mins}m ago`;
     }
     const hrs = Math.floor(diff / (1000 * 60 * 60));
-    return `Updated ${hrs}h ago`;
+    if (hrs < 24) return `Updated ${hrs}h ago`;
+    const days = Math.floor(hrs / 24);
+    if (days < 7) return `Updated ${days}d ago`;
+    return `Updated ${new Date(timestamp).toLocaleDateString()}`;
   }
 
   // --- Render Functions ---
@@ -751,6 +702,7 @@
     edgeStackIndicator.innerHTML = '';
 
     const filtered = getVisibleNotes();
+    renderTagChips();
 
     notesCountBadge.textContent = filtered.length;
     trayNoteCount.textContent = notes.length;
@@ -776,6 +728,13 @@
         const tagDot = document.createElement('div');
         tagDot.className = `dock-tab-tag-indicator ${note.tag}`;
         tab.appendChild(tagDot);
+      }
+
+      if (note.reminderAt) {
+        const bell = document.createElement('div');
+        bell.className = 'dock-tab-reminder';
+        bell.textContent = '⏰';
+        tab.appendChild(bell);
       }
 
       const label = document.createElement('span');
@@ -850,6 +809,25 @@
     renderPinnedNotes();
   }
 
+  /** Adds filter chips for any extra tags in use, and highlights the active one. */
+  function renderTagChips() {
+    if (!dockTagChips) return;
+    dockTagChips.querySelectorAll('.tag-chip.extra').forEach(chip => chip.remove());
+    const known = [...dockTagChips.querySelectorAll('.tag-chip')].map(chip => chip.dataset.tag);
+    const extra = new Set(notes.map(n => n.tag).filter(tag => tag && tag !== 'none' && !known.includes(tag)));
+    if (currentTagFilter !== 'all' && !known.includes(currentTagFilter) && !extra.has(currentTagFilter)) currentTagFilter = 'all';
+    extra.forEach(tag => {
+      const chip = document.createElement('button');
+      chip.className = 'tag-chip extra';
+      chip.dataset.tag = tag;
+      chip.textContent = tag[0].toUpperCase() + tag.slice(1);
+      dockTagChips.appendChild(chip);
+    });
+    dockTagChips.querySelectorAll('.tag-chip').forEach(chip => {
+      chip.classList.toggle('active', chip.dataset.tag === currentTagFilter);
+    });
+  }
+
   // 2. Render Pinned Desktop Notes
   function renderPinnedNotes() {
     pinnedNotesContainer.innerHTML = '';
@@ -858,8 +836,8 @@
     pinned.forEach(note => {
       const card = document.createElement('div');
       card.className = `pinned-note-card theme-note-${note.color}`;
-      card.style.left = `${note.pinnedPos?.x || 100}px`;
-      card.style.top = `${note.pinnedPos?.y || 100}px`;
+      card.style.left = `${Math.max(10, Math.min(note.pinnedPos?.x ?? 100, window.innerWidth - 100))}px`;
+      card.style.top = `${Math.max(10, Math.min(note.pinnedPos?.y ?? 100, window.innerHeight - 60))}px`;
       if (note.pinnedWidth && note.pinnedHeight) {
         card.style.width = `${note.pinnedWidth}px`;
         card.style.height = `${note.pinnedHeight}px`;
@@ -868,13 +846,13 @@
 
       card.innerHTML = `
         <div class="pinned-note-header">
-          <span class="pinned-note-title">${escapeHtml(note.title)}</span>
+          <span class="pinned-note-title">${Fmt.escapeHtml(note.title)}</span>
           <div class="pinned-note-actions">
             <button class="fluent-icon-btn small btn-unpin" title="Unpin to dock">📌</button>
             <button class="fluent-icon-btn small btn-open-edit" title="Edit">✎</button>
           </div>
         </div>
-        <div class="pinned-note-content">${formatContentToHtml(note.content)}</div>
+        <div class="pinned-note-content">${formatContentToHtml(note)}</div>
         <div class="pinned-resize-grip" title="Drag to resize pinned note">
           <svg viewBox="0 0 16 16" width="10" height="10" fill="currentColor">
             <circle cx="13" cy="13" r="1.3"/>
@@ -889,11 +867,19 @@
       // Resizing functionality for desktop pinned notes
       setupPinnedNoteResize(card, note);
 
+      card.querySelector('.pinned-note-content').addEventListener('click', (e) => {
+        const checkLine = e.target.closest('.interactive-check');
+        if (!checkLine || e.target.closest('a') || card.dataset.moved) return;
+        toggleNoteCheck(note, Number(checkLine.dataset.lineIdx));
+        renderPinnedNotes();
+      });
+
       card.querySelector('.btn-unpin').addEventListener('click', (e) => {
         e.stopPropagation();
         note.isPinned = false;
         saveNotes();
         renderPinnedNotes();
+        refreshClickThroughSoon();
       });
 
       card.querySelector('.btn-open-edit').addEventListener('click', (e) => {
@@ -912,7 +898,8 @@
     let initialLeft = 0, initialTop = 0;
 
     elem.addEventListener('mousedown', (e) => {
-      if (e.target.closest('button') || e.target.closest('.pinned-resize-grip')) return;
+      if (e.target.closest('button, a, .pinned-resize-grip')) return;
+      delete elem.dataset.moved;
       isDragging = true;
       startX = e.clientX;
       startY = e.clientY;
@@ -924,8 +911,9 @@
         if (!isDragging) return;
         const dx = moveEvent.clientX - startX;
         const dy = moveEvent.clientY - startY;
-        const newX = Math.max(10, Math.min(window.innerWidth - 280, initialLeft + dx));
-        const newY = Math.max(50, Math.min(window.innerHeight - 240, initialTop + dy));
+        if (Math.abs(dx) + Math.abs(dy) > 4) elem.dataset.moved = 'yes';
+        const newX = Math.max(10, Math.min(window.innerWidth - elem.offsetWidth - 10, initialLeft + dx));
+        const newY = Math.max(10, Math.min(window.innerHeight - elem.offsetHeight - 10, initialTop + dy));
         elem.style.left = `${newX}px`;
         elem.style.top = `${newY}px`;
         note.pinnedPos = { x: newX, y: newY };
@@ -1020,8 +1008,9 @@
       peekCategoryTag.textContent = note.title.toUpperCase();
     }
     peekTitle.textContent = note.title;
-    peekBody.innerHTML = formatContentToHtml(note.content);
-    peekTimestamp.textContent = formatRelativeTime(note.updatedAt);
+    peekBody.innerHTML = formatContentToHtml(note);
+    peekTimestamp.textContent = note.reminderAt ? `⏰ ${formatReminder(note.reminderAt)}` : formatRelativeTime(note.updatedAt);
+    btnPeekPin.title = note.isPinned ? 'Unpin from Desktop' : 'Pin to Desktop';
 
     // Apply color theme to peek card
     peekCardInner.className = `fluent-peek-card theme-note-${note.color}`;
@@ -1049,7 +1038,7 @@
     });
     activePeekId = null;
     keyboardNavIndex = -1;
-    setTimeout(collapseNativeWindow, 150);
+    refreshClickThroughSoon();
   }
 
   // Allow hover inside peek card without collapsing
@@ -1070,6 +1059,7 @@
       note.isPinned = !note.isPinned;
       saveNotes();
       renderPinnedNotes();
+      btnPeekPin.title = note.isPinned ? 'Unpin from Desktop' : 'Pin to Desktop';
       playFluentSound('click');
     }
   });
@@ -1092,7 +1082,7 @@
   }
 
   peekCard.addEventListener('click', (e) => {
-    if (e.target.closest('button')) return;
+    if (e.target.closest('button, a')) return;
     if (activePeekId) {
       const noteId = activePeekId;
       hidePeekCard();
@@ -1101,7 +1091,15 @@
   });
 
   // --- Full Editor Modal Logic ---
+  function setEditorFont(font) {
+    noteBodyInput.classList.remove('font-clean', 'font-casual');
+    noteBodyInput.classList.add(`font-${font}`);
+    if (fontStyleLabel) fontStyleLabel.textContent = font === 'clean' ? 'Segoe UI' : 'Casual';
+  }
+
   function openNoteEditor(noteId) {
+    flushSave(); // keep unsaved text when switching straight from another note
+    hidePeekCard();
     let note = notes.find(n => n.id === noteId);
     if (!note) {
       // Create new note
@@ -1114,15 +1112,18 @@
 
     // Set fields
     noteTitleInput.value = note.title;
-    if (noteTagSelect) {
-      noteTagSelect.value = note.tag || 'none';
+    const tag = note.tag || 'none';
+    noteTagSelect.querySelectorAll('.extra').forEach(opt => opt.remove());
+    if (![...noteTagSelect.options].some(opt => opt.value === tag)) {
+      const opt = new Option(tag[0].toUpperCase() + tag.slice(1), tag);
+      opt.className = 'extra';
+      noteTagSelect.add(opt);
     }
-    setEditorContent(note.content);
-    const font = note.fontStyle || 'clean';
-    noteBodyInput.className = `win-note-textarea font-${font}`;
-    if (fontStyleLabel) {
-      fontStyleLabel.textContent = font === 'clean' ? 'Segoe UI' : 'Casual';
-    }
+    noteTagSelect.value = tag;
+    setEditorContent(note.content, note.formats);
+    setEditorFont(note.fontStyle || 'clean');
+    updateReminderUI(note);
+    reminderPopover.classList.add('hidden');
 
     if (note.updatedAt) {
       const timeStr = new Date(note.updatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
@@ -1157,15 +1158,9 @@
       editorWindow.style.height = '420px';
     }
 
-    updateWidgetNoteSwitcher(note.id);
     editorOverlay.classList.remove('hidden');
-    if (isNativeWidget && window.pywebview && window.pywebview.api && window.pywebview.api.expand_from_edge) {
-      window.pywebview.api.expand_from_edge(currentDockSide);
-    }
-    noteBodyInput.focus();
-    if (window.electronAPI && window.electronAPI.isElectron) {
-      window.electronAPI.setIgnoreMouseEvents(false);
-    }
+    refreshClickThrough();
+    setEditorSelection(endOfEditor());
   }
 
   function applyEditorColor(colorKey) {
@@ -1181,20 +1176,15 @@
       appState.activeNoteId = null;
       saveAppState();
       renderDockTabs();
-      if (window.electronAPI && window.electronAPI.isElectron) {
-        window.electronAPI.setIgnoreMouseEvents(true, { forward: true });
-      }
-    }
-    if (isNativeWidget && window.pywebview && window.pywebview.api && window.pywebview.api.dock_to_edge) {
-      window.pywebview.api.dock_to_edge(currentDockSide);
+      refreshClickThroughSoon();
     }
   }
 
-  function createNewNote() {
+  function createNewNote(fields = {}) {
     const colors = ['yellow', 'peach', 'coral', 'rose', 'lilac', 'lavender', 'blue', 'seafoam', 'mint', 'pistachio', 'vanilla', 'slate'];
     const randomColor = colors[Math.floor(Math.random() * colors.length)];
     const newNote = {
-      id: 'note-' + Date.now(),
+      id: `note-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       title: 'Untitled note',
       content: '',
       color: randomColor,
@@ -1203,7 +1193,8 @@
       isPinned: false,
       pinnedPos: { x: 200, y: 150 },
       fontStyle: 'clean',
-      updatedAt: Date.now()
+      updatedAt: Date.now(),
+      ...fields
     };
     notes.unshift(newNote);
     saveNotes();
@@ -1211,235 +1202,366 @@
     return newNote;
   }
 
-  let lastDeletedNote = null;
+  // --- Deleting, Undo & Trash (deleted notes are kept for 30 days) ---
+  const TRASH_DAYS = 30;
+  let trash = [];
+  let undoAction = null;
   let undoToastTimeout = null;
 
-  function deleteNoteById(idToDelete) {
-    if (!idToDelete) return;
-    const noteToDelete = notes.find(n => n.id === idToDelete);
-    const noteIndex = notes.findIndex(n => n.id === idToDelete);
-    if (!noteToDelete) return;
+  function saveTrash() {
+    const json = JSON.stringify(trash);
+    localStorage.setItem('win11_sticky_trash', json);
+    if (!window.electronAPI) return;
+    window.electronAPI.saveTrashToDisk(json).then(result => {
+      if (!result.success) console.error('Could not save deleted notes:', result.error);
+    });
+  }
 
-    lastDeletedNote = { note: { ...noteToDelete }, index: noteIndex };
+  function deleteNoteById(idToDelete) {
+    if (idToDelete && idToDelete === currentEditingId) applyEditorToNote(); // keep the latest text
+    const index = notes.findIndex(n => n.id === idToDelete);
+    if (index === -1) return;
+    const [note] = notes.splice(index, 1);
     playFluentSound('delete');
 
-    // Remove note
-    notes = notes.filter(n => n.id !== idToDelete);
+    trash.unshift({ note, index, deletedAt: Date.now() });
+    saveTrash();
 
     // If currently editing this note in full editor, close it
     if (currentEditingId === idToDelete) {
-      clearTimeout(autoSaveTimeout);
       currentEditingId = null;
-      appState.activeNoteId = null;
       editorOverlay.classList.add('hidden');
-      if (window.electronAPI && window.electronAPI.isElectron) {
-        window.electronAPI.setIgnoreMouseEvents(true, { forward: true });
-      }
-      if (isNativeWidget && window.pywebview && window.pywebview.api && window.pywebview.api.dock_to_edge) {
-        window.pywebview.api.dock_to_edge(currentDockSide);
-      }
     }
-
-    // Always hide peek card if open
     hidePeekCard();
-
-    // Immediately persist deletion to disk & localStorage
     saveNotes();
     saveAppState();
     renderDockTabs();
-    renderPinnedNotes();
-    showUndoToast(`"${lastDeletedNote.note.title}" deleted`);
+    checkReminders();
+    showUndoToast(`"${note.title}" deleted`, () => restoreFromTrash(note.id));
+    refreshClickThroughSoon();
   }
 
   function deleteCurrentNote() {
-    if (!currentEditingId) return;
     deleteNoteById(currentEditingId);
   }
 
-  function showUndoToast(msg) {
-    const toast = document.getElementById('undo-toast');
-    const toastMsg = document.getElementById('undo-toast-message');
-    if (!toast || !toastMsg) return;
-    toastMsg.textContent = msg;
-    toast.classList.remove('hidden');
-
-    clearTimeout(undoToastTimeout);
-    undoToastTimeout = setTimeout(() => {
-      toast.classList.add('hidden');
-    }, 6000);
+  function restoreFromTrash(noteId) {
+    const at = trash.findIndex(item => item.note.id === noteId);
+    if (at === -1) return;
+    const [item] = trash.splice(at, 1);
+    if (!notes.some(n => n.id === noteId)) {
+      notes.splice(Math.min(item.index || 0, notes.length), 0, item.note);
+    }
+    // Save the note before removing it from the trash file, so it always exists in one of them
+    saveNotes();
+    saveTrash();
+    renderDockTabs();
+    checkReminders();
+    playFluentSound('save');
   }
 
-  function undoDelete() {
-    if (!lastDeletedNote) return;
-    notes.splice(lastDeletedNote.index, 0, lastDeletedNote.note);
-    saveNotes();
-    renderDockTabs();
-    playFluentSound('save');
+  /** Shows a short message. Without an `undo` action the Undo button is hidden. */
+  function showUndoToast(msg, undo = null) {
     const toast = document.getElementById('undo-toast');
-    if (toast) toast.classList.add('hidden');
-    lastDeletedNote = null;
+    undoAction = undo;
+    document.getElementById('btn-undo-delete').classList.toggle('hidden', !undo);
+    document.getElementById('undo-toast-message').textContent = msg;
+    toast.classList.remove('hidden');
+    clearTimeout(undoToastTimeout);
+    undoToastTimeout = setTimeout(hideUndoToast, 6000);
+  }
+
+  function hideUndoToast() {
+    clearTimeout(undoToastTimeout);
+    document.getElementById('undo-toast').classList.add('hidden');
+    refreshClickThroughSoon();
+  }
+
+  function runUndo() {
+    const undo = undoAction;
+    undoAction = null;
+    hideUndoToast();
+    if (undo) undo();
   }
 
   // --- Interactive Note Editor Canvas ---
+  // The page is a view of a small line model (see note-format.js). Structural edits such as
+  // Enter, paste and formatting change the model and redraw, so nothing on screen goes unsaved.
+  const Fmt = window.NoteFormat;
+
   function getBulletSymbol(indent = 0) {
-    if (indent === 1) return '◦'; // Level 1: hollow bullet
-    if (indent === 2) return '▪'; // Level 2: small square
-    if (indent >= 3) return '–'; // Level 3+: dash
-    return '•'; // Level 0: default solid disc
+    return ['•', '◦', '▪'][indent] || '–';
   }
 
   function createCheckboxButtonHtml(isChecked) {
     return `<button type="button" class="editor-checkbox-btn" contenteditable="false" aria-label="Toggle task" title="${isChecked ? 'Click to uncheck' : 'Click to tick'}"><svg class="checkbox-svg" viewBox="0 0 16 16" width="15" height="15"><rect class="checkbox-box" x="1" y="1" width="14" height="14" rx="1.5" stroke="currentColor" stroke-width="1.6" fill="none"/><polyline class="checkbox-tick" points="3 8 6.5 12 13 3.5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg></button>`;
   }
 
-  function setCaretToEnd(el) {
-    if (!el) return;
-    el.focus();
-    const sel = window.getSelection();
-    if (!sel) return;
-    const range = document.createRange();
-    if (!el.childNodes.length) {
-      el.innerHTML = '<br>';
+  function editorLineHtml(line) {
+    const text = Fmt.runsToHtml(line.runs) || '<br>';
+    const indent = line.indent > 0 ? ` data-indent="${line.indent}"` : '';
+    if (line.type === 'check') {
+      return `<div class="editor-line checklist-item${line.checked ? ' checked' : ''}"${indent} data-type="check" data-checked="${line.checked}">${createCheckboxButtonHtml(line.checked)}<span class="editor-line-text${line.checked ? ' strike' : ''}">${text}</span></div>`;
     }
-    range.selectNodeContents(el);
-    range.collapse(false);
-    sel.removeAllRanges();
-    sel.addRange(range);
+    if (line.type === 'bullet') {
+      return `<div class="editor-line bullet-item"${indent} data-type="bullet"><span class="editor-bullet-dot" contenteditable="false">${getBulletSymbol(line.indent)}</span><span class="editor-line-text">${text}</span></div>`;
+    }
+    return `<div class="editor-line text-item" data-type="text"><span class="editor-line-text">${text}</span></div>`;
   }
 
-  function setCaretToStart(el) {
-    if (!el) return;
-    el.focus();
-    const sel = window.getSelection();
-    if (!sel) return;
-    const range = document.createRange();
-    if (!el.childNodes.length) {
-      el.innerHTML = '<br>';
-    }
-    range.selectNodeContents(el);
-    range.collapse(true);
-    sel.removeAllRanges();
-    sel.addRange(range);
+  const STYLE_TAGS = { B: 'b', STRONG: 'b', I: 'i', EM: 'i', U: 'u', S: 's', STRIKE: 's', DEL: 's' };
+  const BLOCK_TAGS = /^(DIV|P|LI|UL|OL|PRE|BLOCKQUOTE|H[1-6])$/;
+
+  /** Reads whatever is in the editor into line models, including markup the browser itself inserted. */
+  function readLines(root) {
+    const lines = [];
+    let cur = null;          // line being filled, or null when the next content starts a new one
+    let pendingBreak = false; // a break only becomes a line once something follows it
+
+    const startLine = meta => {
+      cur = Fmt.makeLine(meta.type, '', { indent: meta.indent, checked: meta.checked });
+      lines.push(cur);
+      pendingBreak = false;
+    };
+    const ready = meta => {
+      if (!cur || pendingBreak) startLine(meta);
+    };
+
+    const walk = (node, flags, meta) => {
+      if (node.nodeType === Node.TEXT_NODE) {
+        node.data.split('\n').forEach((part, i) => {
+          if (i > 0) {
+            ready(meta);
+            pendingBreak = true;
+          }
+          if (part) {
+            ready(meta);
+            cur.runs.push({ t: part, f: flags });
+          }
+        });
+        return;
+      }
+      if (node.nodeType !== Node.ELEMENT_NODE && node.nodeType !== Node.DOCUMENT_FRAGMENT_NODE) return;
+      if (node.tagName === 'BR') {
+        ready(meta);
+        pendingBreak = true;
+        return;
+      }
+      if (node.nodeType === Node.ELEMENT_NODE && node.getAttribute('contenteditable') === 'false') return;
+
+      const isLine = node.classList && node.classList.contains('editor-line');
+      const isBlock = isLine || BLOCK_TAGS.test(node.tagName || '') ||
+        (node.classList && node.classList.contains('editor-line-text'));
+      if (isLine) {
+        meta = {
+          type: node.dataset.type || 'text',
+          indent: parseInt(node.dataset.indent || '0', 10),
+          checked: node.dataset.checked === 'true'
+        };
+      }
+      const flag = STYLE_TAGS[node.tagName];
+      if (flag && !flags.includes(flag)) flags += flag;
+
+      if (isBlock && cur && (cur.runs.length || pendingBreak)) cur = null;
+      if (isLine) {
+        if (cur) lines.pop();
+        startLine(meta);
+      }
+      node.childNodes.forEach(child => walk(child, flags, meta));
+      if (isBlock) {
+        cur = null;
+        pendingBreak = false;
+      }
+    };
+
+    root.childNodes.forEach(node => walk(node, '', { type: 'text', indent: 0, checked: false }));
+    lines.forEach(line => {
+      line.runs = Fmt.mergeRuns(line.runs.map(r => ({ t: r.t, f: ['b', 'i', 'u', 's'].filter(x => r.f.includes(x)).join('') })));
+    });
+    return lines;
   }
 
-  function parseContentToEditorHtml(content) {
-    if (!content) {
-      return `<div class="editor-line text-item" data-type="text"><span class="editor-line-text" contenteditable="true"><br></span></div>`;
+  function readEditor() {
+    const lines = readLines(noteBodyInput);
+    return lines.length ? lines : [Fmt.makeLine('text', '')];
+  }
+
+  function positionOf(container, offset) {
+    const range = document.createRange();
+    range.setStart(noteBodyInput, 0);
+    range.setEnd(container, offset);
+    const holder = document.createElement('div');
+    holder.appendChild(range.cloneContents());
+    const lines = readLines(holder);
+    if (!lines.length) return { line: 0, off: 0 };
+    return { line: lines.length - 1, off: Fmt.textOf(lines[lines.length - 1]).length };
+  }
+
+  /** Current selection as { start, end } line positions, or null when it is outside the editor. */
+  function getEditorSelection() {
+    const sel = window.getSelection();
+    if (!sel || !sel.rangeCount) return null;
+    const range = sel.getRangeAt(0);
+    if (!noteBodyInput.contains(range.startContainer) || !noteBodyInput.contains(range.endContainer)) return null;
+    const last = readEditor().length - 1;
+    const clamp = p => (p.line > last ? { line: last, off: 0 } : p);
+    const start = clamp(positionOf(range.startContainer, range.startOffset));
+    const end = range.collapsed ? { ...start } : clamp(positionOf(range.endContainer, range.endOffset));
+    return { start, end };
+  }
+
+  function domPoint(pos) {
+    const line = noteBodyInput.children[Math.min(pos.line, noteBodyInput.children.length - 1)];
+    const span = line && line.querySelector('.editor-line-text');
+    if (!span) return [noteBodyInput, 0];
+    const walker = document.createTreeWalker(span, NodeFilter.SHOW_TEXT);
+    let left = pos.off;
+    let node = walker.nextNode();
+    if (!node) return [span, 0];
+    while (left > node.data.length) {
+      left -= node.data.length;
+      const next = walker.nextNode();
+      if (!next) return [node, node.data.length];
+      node = next;
     }
-    const lines = content.split('\n');
-    return lines.map(rawLine => {
-      // Empty line
-      if (!rawLine || rawLine.length === 0) {
-        return `<div class="editor-line text-item empty-line" data-type="text"><span class="editor-line-text" contenteditable="true"><br></span></div>`;
-      }
+    return [node, left];
+  }
 
-      let indent = 0;
-      let line = rawLine;
-      const leadingMatch = rawLine.match(/^([ \t]+)/);
-      if (leadingMatch) {
-        const spaces = leadingMatch[1].replace(/\t/g, '  ').length;
-        indent = Math.min(6, Math.floor(spaces / 2));
-        line = rawLine.slice(leadingMatch[1].length);
-      }
-      const indentAttr = indent > 0 ? ` data-indent="${indent}"` : '';
+  function setEditorSelection(start, end = start) {
+    noteBodyInput.focus();
+    window.getSelection().setBaseAndExtent(...domPoint(start), ...domPoint(end));
+    const line = noteBodyInput.children[end.line];
+    if (line) line.scrollIntoView({ block: 'nearest' });
+  }
 
-      // Checked checklist item
-      if (/^(\•\s*|[-]\s*)?\[[xX]\]\s*/.test(line) || /^(\•\s*|[-]\s*)?✓\s*/.test(line)) {
-        const text = line.replace(/^(\•\s*|[-]\s*)?(\[[xX]\]|✓)\s*/, '');
-        return `<div class="editor-line checklist-item checked"${indentAttr} data-type="check" data-checked="true">
-          ${createCheckboxButtonHtml(true)}
-          <span class="editor-line-text strike" contenteditable="true">${text ? escapeHtml(text) : '<br>'}</span>
-        </div>`;
-      }
-      // Unchecked checklist item
-      if (/^(\•\s*|[-]\s*)?\[\s*\]\s*/.test(line)) {
-        const text = line.replace(/^(\•\s*|[-]\s*)?\[\s*\]\s*/, '');
-        return `<div class="editor-line checklist-item"${indentAttr} data-type="check" data-checked="false">
-          ${createCheckboxButtonHtml(false)}
-          <span class="editor-line-text" contenteditable="true">${text ? escapeHtml(text) : '<br>'}</span>
-        </div>`;
-      }
-      // Bullet item
-      if (/^(\•|[-])\s*/.test(line)) {
-        const text = line.replace(/^(\•|[-])\s*/, '');
-        const bulletSymbol = getBulletSymbol(indent);
-        return `<div class="editor-line bullet-item"${indentAttr} data-type="bullet">
-          <span class="editor-bullet-dot" contenteditable="false">${bulletSymbol}</span>
-          <span class="editor-line-text" contenteditable="true">${text ? escapeHtml(text) : '<br>'}</span>
-        </div>`;
-      }
+  const endOfEditor = () => {
+    const model = readEditor();
+    const line = model.length - 1;
+    return { line, off: Fmt.textOf(model[line]).length };
+  };
 
-      // Plain text line: render natural text directly without artificial block margins!
-      return `<div class="editor-line text-item" data-type="text">
-        <span class="editor-line-text" contenteditable="true">${escapeHtml(rawLine)}</span>
-      </div>`;
-    }).join('');
+  function updateEditorPlaceholder(model) {
+    noteBodyInput.classList.toggle('is-empty', model.length === 1 && model[0].type === 'text' && !Fmt.textOf(model[0]));
+  }
+
+  function renderEditor(model) {
+    noteBodyInput.innerHTML = model.map(editorLineHtml).join('');
+    updateEditorPlaceholder(model);
+    updateCharCount();
+  }
+
+  /** True when the page still has exactly one clean element per line. */
+  function isEditorTidy(model) {
+    const rows = noteBodyInput.childNodes;
+    return rows.length === model.length && model.every((line, i) => {
+      const row = rows[i];
+      if (!row.classList || !row.classList.contains('editor-line')) return false;
+      const spans = row.querySelectorAll('.editor-line-text');
+      return spans.length === 1 && spans[0].textContent === Fmt.textOf(line) &&
+        row.textContent === (line.type === 'bullet' ? getBulletSymbol(line.indent) : '') + Fmt.textOf(line) &&
+        !row.querySelector('.editor-line, div, p') &&
+        (line.type !== 'check' || !!row.querySelector('.editor-checkbox-btn')) &&
+        (line.type !== 'bullet' || !!row.querySelector('.editor-bullet-dot'));
+    });
+  }
+
+  // Undo history. Redrawing lines resets the browser's own undo, so the editor keeps its own.
+  let undoStack = [];
+  let redoStack = [];
+  let lastSnapshot = null;
+  let lastTypedAt = 0;
+
+  function resetEditorHistory() {
+    undoStack = [];
+    redoStack = [];
+    lastTypedAt = 0;
+    lastSnapshot = { model: readEditor(), sel: null };
+  }
+
+  function recordEdit(isTyping) {
+    const model = readEditor();
+    const now = Date.now();
+    const changed = JSON.stringify(model) !== JSON.stringify(lastSnapshot.model);
+    if (changed && !(isTyping && now - lastTypedAt < 700)) {
+      undoStack.push(lastSnapshot);
+      if (undoStack.length > 200) undoStack.shift();
+    }
+    if (changed) redoStack = [];
+    lastTypedAt = isTyping ? now : 0;
+    lastSnapshot = { model, sel: getEditorSelection() };
+  }
+
+  function stepHistory(from, to) {
+    if (!from.length) return;
+    to.push(lastSnapshot);
+    lastSnapshot = from.pop();
+    lastTypedAt = 0;
+    renderEditor(lastSnapshot.model);
+    const sel = lastSnapshot.sel || { start: endOfEditor(), end: endOfEditor() };
+    setEditorSelection(sel.start, sel.end);
+    triggerAutoSave();
+  }
+
+  /** Runs a model edit such as Fmt.enter on the current selection, then redraws and saves. */
+  function editSelection(edit) {
+    const sel = getEditorSelection() || { start: endOfEditor(), end: endOfEditor() };
+    const result = edit(readEditor(), sel.start, sel.end);
+    if (!result) return;
+    renderEditor(result.model);
+    setEditorSelection(result.sel, result.selEnd || result.sel);
+    recordEdit(false);
+    triggerAutoSave();
   }
 
   function getEditorContent() {
-    const lines = [];
-    const lineElements = noteBodyInput.querySelectorAll('.editor-line');
-    if (lineElements.length === 0) {
-      return (noteBodyInput.innerText || '').trim();
-    }
-    lineElements.forEach(line => {
-      const textSpan = line.querySelector('.editor-line-text');
-      const text = textSpan ? textSpan.innerText.replace(/\r?\n/g, '') : line.innerText.replace(/\r?\n/g, '');
-      if (line.classList.contains('checklist-item')) {
-        const indent = parseInt(line.dataset.indent || '0', 10);
-        const indentPrefix = '  '.repeat(indent);
-        const isChecked = line.classList.contains('checked') || line.dataset.checked === 'true';
-        lines.push(`${indentPrefix}${isChecked ? '[x]' : '[ ]'} ${text.trimStart()}`);
-      } else if (line.classList.contains('bullet-item')) {
-        const indent = parseInt(line.dataset.indent || '0', 10);
-        const indentPrefix = '  '.repeat(indent);
-        lines.push(`${indentPrefix}• ${text.trimStart()}`);
-      } else {
-        // Plain text: use exact text content as entered, never double-indent!
-        lines.push(text);
-      }
-    });
-    return lines.join('\n');
+    return Fmt.serialize(readEditor()).content;
   }
 
-  function setEditorContent(content) {
-    noteBodyInput.innerHTML = parseContentToEditorHtml(content);
-    updateCharCount();
+  function setEditorContent(content, formats) {
+    renderEditor(Fmt.parse(content, formats));
+    resetEditorHistory();
   }
 
   let autoSaveTimeout = null;
+  const clockText = () => new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
-  function flushSave() {
-    if (!currentEditingId) return;
+  /** Copies the open editor into its note. Returns true when something actually changed. */
+  function applyEditorToNote() {
     clearTimeout(autoSaveTimeout);
     const note = notes.find(n => n.id === currentEditingId);
-    if (!note) return;
+    if (!note) return false;
+    const { content, formats } = Fmt.serialize(readEditor());
+    const title = noteTitleInput.value.trim() || 'Untitled note';
+    const tag = noteTagSelect ? noteTagSelect.value : note.tag;
+    if (note.title === title && note.content === content && (note.tag || 'none') === tag &&
+      JSON.stringify(note.formats || null) === JSON.stringify(formats)) return false;
 
-    note.title = noteTitleInput.value.trim() || 'Untitled note';
-    note.content = getEditorContent();
-    if (noteTagSelect) {
-      note.tag = noteTagSelect.value;
+    Object.assign(note, { title, content, tag, updatedAt: Date.now() });
+    if (formats) note.formats = formats;
+    else delete note.formats;
+    return true;
+  }
+
+  /** Saves the open note. Resolves to false if it could not be written. */
+  async function flushSave() {
+    if (!currentEditingId) return true;
+    if (!applyEditorToNote()) {
+      if (saveStatusIndicator.classList.contains('saving')) updateSaveStatus('Saved');
+      return true;
     }
-    note.updatedAt = Date.now();
-    saveNotes();
-    saveAppState();
-    const timeStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-    updateSaveStatus(`Saved · ${timeStr}`);
+    renderDockTabsSafely();
     updateCharCount();
-    renderDockTabs();
+    const ok = await saveNotes();
+    if (ok) updateSaveStatus(`Saved · ${clockText()}`);
+    return ok;
   }
 
   function triggerAutoSave() {
     if (!currentEditingId) return;
-    const note = notes.find(n => n.id === currentEditingId);
-    if (!note) return;
-
     updateSaveStatus('Saving...', true);
-
     clearTimeout(autoSaveTimeout);
-    autoSaveTimeout = setTimeout(() => {
-      flushSave();
-      playFluentSound('save');
+    autoSaveTimeout = setTimeout(async () => {
+      if (await flushSave()) playFluentSound('save');
     }, 250);
   }
 
@@ -1455,12 +1577,12 @@
   }
 
   let saveFeedbackTimeout = null;
-  function manualSaveNote() {
+  async function manualSaveNote() {
     if (!currentEditingId) return;
-    flushSave();
+    if (!await flushSave()) return;
     playFluentSound('save');
 
-    const timeStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    const timeStr = clockText();
     updateSaveStatus(`Saved · ${timeStr}`);
 
     if (btnManualSaveBottom) {
@@ -1533,145 +1655,55 @@
       e.preventDefault();
       e.stopPropagation();
       const line = checkBtn.closest('.checklist-item');
-      if (line) {
-        const isChecked = line.classList.contains('checked');
-        const nextState = !isChecked;
-        line.classList.toggle('checked', nextState);
-        line.dataset.checked = nextState ? 'true' : 'false';
-
-        const textSpan = line.querySelector('.editor-line-text');
-        if (textSpan) {
-          textSpan.classList.toggle('strike', nextState);
-        }
-
-        playFluentSound('click');
-        triggerAutoSave();
-      }
+      const checked = line.dataset.checked !== 'true';
+      line.classList.toggle('checked', checked);
+      line.dataset.checked = String(checked);
+      line.querySelector('.editor-line-text').classList.toggle('strike', checked);
+      recordEdit(false);
+      playFluentSound('click');
+      triggerAutoSave();
       return;
     }
-
-    // Direct click anywhere on an editor line places cursor into its text span
+    // Clicking beside or below the text puts the caret at the end of that line
     const line = e.target.closest('.editor-line');
-    if (line) {
-      const textSpan = line.querySelector('.editor-line-text');
-      if (textSpan && e.target !== textSpan) {
-        setCaretToEnd(textSpan);
-      }
-      return;
-    }
-
-    // Clicked in empty space below lines
-    if (e.target === noteBodyInput) {
-      const lastLine = noteBodyInput.querySelector('.editor-line:last-child');
-      if (lastLine) {
-        const textSpan = lastLine.querySelector('.editor-line-text');
-        if (textSpan) {
-          setCaretToEnd(textSpan);
-        }
-      }
+    if (line && !e.target.closest('.editor-line-text')) {
+      const idx = [...noteBodyInput.children].indexOf(line);
+      const model = readEditor();
+      if (model[idx]) setEditorSelection({ line: idx, off: Fmt.textOf(model[idx]).length });
+    } else if (e.target === noteBodyInput && window.getSelection().isCollapsed) {
+      setEditorSelection(endOfEditor());
     }
   });
 
   // --- Formatting Toolbar Actions ---
-  if (btnFormatBold) {
-    btnFormatBold.addEventListener('click', () => {
-      document.execCommand('bold', false, null);
-      triggerAutoSave();
-      playFluentSound('click');
-    });
-  }
-  if (btnFormatItalic) {
-    btnFormatItalic.addEventListener('click', () => {
-      document.execCommand('italic', false, null);
-      triggerAutoSave();
-      playFluentSound('click');
-    });
-  }
-  if (btnFormatUnderline) {
-    btnFormatUnderline.addEventListener('click', () => {
-      document.execCommand('underline', false, null);
-      triggerAutoSave();
-      playFluentSound('click');
-    });
-  }
-  if (btnFormatStrike) {
-    btnFormatStrike.addEventListener('click', () => {
-      document.execCommand('strikeThrough', false, null);
-      triggerAutoSave();
-      playFluentSound('click');
-    });
+  function applyInlineFormat(flag, command) {
+    const sel = getEditorSelection();
+    if (sel && (sel.start.line !== sel.end.line || sel.start.off !== sel.end.off)) {
+      editSelection((model, start, end) => Fmt.toggleFlag(model, start, end, flag));
+    } else {
+      // Nothing selected: the browser applies the style to whatever is typed next
+      noteBodyInput.focus();
+      document.execCommand(command, false, null);
+    }
+    playFluentSound('click');
   }
 
-  if (btnFormatBullet) {
-    btnFormatBullet.addEventListener('click', () => {
-      const sel = window.getSelection();
-      let currentLine = null;
-      if (sel && sel.rangeCount > 0) {
-        currentLine = sel.anchorNode.closest ? sel.anchorNode.closest('.editor-line') : (sel.anchorNode.parentElement ? sel.anchorNode.parentElement.closest('.editor-line') : null);
-      }
-
-      if (currentLine && noteBodyInput.contains(currentLine)) {
-        const textSpan = currentLine.querySelector('.editor-line-text') || currentLine;
-        const currentText = textSpan.innerText || '';
-        const currentIndent = parseInt(currentLine.dataset.indent || '0', 10);
-        currentLine.className = 'editor-line bullet-item';
-        currentLine.dataset.type = 'bullet';
-        currentLine.innerHTML = `
-          <span class="editor-bullet-dot" contenteditable="false">${getBulletSymbol(currentIndent)}</span>
-          <span class="editor-line-text" contenteditable="true">${currentText ? escapeHtml(currentText) : '<br>'}</span>
-        `;
-        setCaretToEnd(currentLine.querySelector('.editor-line-text'));
-      } else {
-        const newLine = document.createElement('div');
-        newLine.className = 'editor-line bullet-item';
-        newLine.dataset.type = 'bullet';
-        newLine.innerHTML = `
-          <span class="editor-bullet-dot" contenteditable="false">•</span>
-          <span class="editor-line-text" contenteditable="true"><br></span>
-        `;
-        noteBodyInput.appendChild(newLine);
-        setCaretToEnd(newLine.querySelector('.editor-line-text'));
-      }
-      triggerAutoSave();
-      playFluentSound('click');
-    });
+  function applyLineType(type) {
+    editSelection((model, start, end) => Fmt.toggleType(model, start, end, type));
+    playFluentSound('click');
   }
 
-  if (btnFormatCheck) {
-    btnFormatCheck.addEventListener('click', () => {
-      const sel = window.getSelection();
-      let currentLine = null;
-      if (sel && sel.rangeCount > 0) {
-        currentLine = sel.anchorNode.closest ? sel.anchorNode.closest('.editor-line') : (sel.anchorNode.parentElement ? sel.anchorNode.parentElement.closest('.editor-line') : null);
-      }
-
-      if (currentLine && noteBodyInput.contains(currentLine)) {
-        const textSpan = currentLine.querySelector('.editor-line-text') || currentLine;
-        const currentText = textSpan.innerText || '';
-        currentLine.className = 'editor-line checklist-item';
-        currentLine.dataset.type = 'check';
-        currentLine.dataset.checked = 'false';
-        currentLine.innerHTML = `
-          ${createCheckboxButtonHtml(false)}
-          <span class="editor-line-text" contenteditable="true">${currentText ? escapeHtml(currentText) : '<br>'}</span>
-        `;
-        setCaretToEnd(currentLine.querySelector('.editor-line-text'));
-      } else {
-        const newLine = document.createElement('div');
-        newLine.className = 'editor-line checklist-item';
-        newLine.dataset.type = 'check';
-        newLine.dataset.checked = 'false';
-        newLine.innerHTML = `
-          ${createCheckboxButtonHtml(false)}
-          <span class="editor-line-text" contenteditable="true"><br></span>
-        `;
-        noteBodyInput.appendChild(newLine);
-        setCaretToEnd(newLine.querySelector('.editor-line-text'));
-      }
-      triggerAutoSave();
-      playFluentSound('click');
-    });
-  }
+  [
+    [btnFormatBold, () => applyInlineFormat('b', 'bold')],
+    [btnFormatItalic, () => applyInlineFormat('i', 'italic')],
+    [btnFormatUnderline, () => applyInlineFormat('u', 'underline')],
+    [btnFormatStrike, () => applyInlineFormat('s', 'strikeThrough')],
+    [btnFormatBullet, () => applyLineType('bullet')],
+    [btnFormatCheck, () => applyLineType('check')]
+  ].forEach(([btn, action]) => {
+    btn.addEventListener('mousedown', e => e.preventDefault()); // keep the text selected
+    btn.addEventListener('click', action);
+  });
 
   if (btnFontStyle) {
     btnFontStyle.addEventListener('click', () => {
@@ -1680,311 +1712,156 @@
       if (!note) return;
 
       note.fontStyle = (note.fontStyle === 'casual') ? 'clean' : 'casual';
-      noteBodyInput.className = `win-note-textarea font-${note.fontStyle}`;
-      if (fontStyleLabel) {
-        fontStyleLabel.textContent = note.fontStyle === 'clean' ? 'Segoe UI' : 'Casual';
-      }
+      setEditorFont(note.fontStyle);
       saveNotes();
       playFluentSound('click');
     });
   }
 
   // Copy note
-  const btnCopyNote = document.getElementById('btn-copy-note');
-  if (btnCopyNote) {
-    btnCopyNote.addEventListener('click', () => {
-      const text = getEditorContent();
-      navigator.clipboard.writeText(text).then(() => {
-        playFluentSound('save');
-      });
-    });
-  }
+  document.getElementById('btn-copy-note').addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(getEditorContent());
+      showEditorSaveToast('Copied to clipboard');
+      playFluentSound('save');
+    } catch (err) {
+      showEditorSaveToast('Could not copy this note');
+    }
+  });
 
   // Export note as Markdown
-  const btnExportNote = document.getElementById('btn-export-note');
-  if (btnExportNote) {
-    btnExportNote.addEventListener('click', () => {
-      if (!currentEditingId) return;
-      const note = notes.find(n => n.id === currentEditingId);
-      if (!note) return;
-      const blob = new Blob([getEditorContent()], { type: 'text/markdown;charset=utf-8;' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `${note.title.replace(/[^a-z0-9]/gi, '_').toLowerCase()}.md`;
-      a.click();
-      URL.revokeObjectURL(url);
-      playFluentSound('save');
-    });
-  }
+  document.getElementById('btn-export-note').addEventListener('click', () => {
+    if (!currentEditingId) return;
+    const title = noteTitleInput.value.trim() || 'Untitled note';
+    const markdown = `# ${title}\n\n${Fmt.toMarkdown(readEditor())}\n`;
+    const url = URL.createObjectURL(new Blob([markdown], { type: 'text/markdown;charset=utf-8' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${title.replace(/[\\/:*?"<>|]+/g, '_')}.md`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    playFluentSound('save');
+  });
 
   // Input listeners
-  noteTitleInput.addEventListener('input', () => {
-    triggerAutoSave();
-    if (widgetNoteSwitcher && currentEditingId) {
-      const opt = widgetNoteSwitcher.querySelector(`option[value="${currentEditingId}"]`);
-      if (opt) opt.textContent = (noteTitleInput.value.trim() || 'Untitled note').substring(0, 20);
-    }
-  });
-
-  noteTitleInput.addEventListener('blur', () => {
-    flushSave();
-  });
-
-  noteBodyInput.addEventListener('blur', () => {
-    flushSave();
-  });
+  noteTitleInput.addEventListener('input', triggerAutoSave);
+  noteTitleInput.addEventListener('blur', () => flushSave());
+  noteBodyInput.addEventListener('blur', () => flushSave());
 
   window.addEventListener('beforeunload', () => {
-    flushSave();
+    // The page is about to go away, so this save has to finish before we return
+    if (!applyEditorToNote() || !isDiskReady) return;
+    const json = JSON.stringify(notes);
+    localStorage.setItem('win11_sticky_notes_data', json);
+    if (window.electronAPI) window.electronAPI.saveNotesBeforeExit(json);
   });
 
-  // Auto-detect typed [] or [ ] and convert into interactive checkbox
-  noteBodyInput.addEventListener('input', () => {
-    const sel = window.getSelection();
-    let currentLine = null;
-    if (sel && sel.rangeCount > 0) {
-      currentLine = sel.anchorNode.closest ? sel.anchorNode.closest('.editor-line') : (sel.anchorNode.parentElement ? sel.anchorNode.parentElement.closest('.editor-line') : null);
+  // --- Typing ---
+  noteBodyInput.addEventListener('beforeinput', (e) => {
+    if (e.inputType === 'historyUndo' || e.inputType === 'historyRedo') {
+      e.preventDefault();
+      return;
     }
-    if (currentLine && !currentLine.classList.contains('checklist-item')) {
-      const textSpan = currentLine.querySelector('.editor-line-text') || currentLine;
-      const text = textSpan.innerText || '';
-      if (/^(\•\s*|[-]\s*)?\[\s*\]\s*/.test(text)) {
-        const cleanText = text.replace(/^(\•\s*|[-]\s*)?\[\s*\]\s*/, '');
-        currentLine.className = 'editor-line checklist-item';
-        currentLine.dataset.type = 'check';
-        currentLine.dataset.checked = 'false';
-        currentLine.innerHTML = `
-          ${createCheckboxButtonHtml(false)}
-          <span class="editor-line-text" contenteditable="true">${escapeHtml(cleanText)}</span>
-        `;
-        const newSpan = currentLine.querySelector('.editor-line-text');
-        newSpan.focus();
-        const range = document.createRange();
-        range.selectNodeContents(newSpan);
-        range.collapse(false);
-        sel.removeAllRanges();
-        sel.addRange(range);
+    if (e.isComposing || !e.cancelable) return;
+    const isInsert = e.inputType === 'insertText';
+    if (!isInsert && !e.inputType.startsWith('delete')) return;
+    const sel = getEditorSelection();
+    const multiLine = sel && sel.start.line !== sel.end.line;
+    if (multiLine || (isInsert && /[\r\n]/.test(e.data || ''))) {
+      e.preventDefault();
+      editSelection((model, start, end) => Fmt.insertText(model, start, end, isInsert ? e.data || '' : ''));
+    }
+  });
+
+  function tidyAfterInput() {
+    const model = readEditor();
+    const sel = getEditorSelection();
+    const changed = !isEditorTidy(model);
+
+    // Typing "[ ] ", "[]" or "- " at the start of a line turns it into a checkbox or bullet
+    const line = sel && model[sel.start.line];
+    if (line && line.type !== 'check') {
+      const text = Fmt.textOf(line);
+      const parsed = Fmt.parseLine(text);
+      const typedMarker = text.slice(0, sel.start.off) === text.slice(0, text.length - Fmt.textOf(parsed).length);
+      if (typedMarker && parsed.type !== 'text' && parsed.type !== line.type) {
+        const removed = text.length - Fmt.textOf(parsed).length;
+        const cut = Fmt.deleteRange(model, { line: sel.start.line, off: 0 }, { line: sel.start.line, off: removed }).model;
+        Object.assign(cut[sel.start.line], { type: parsed.type, checked: parsed.checked, indent: line.indent || parsed.indent });
+        renderEditor(cut);
+        setEditorSelection({ line: sel.start.line, off: 0 });
+        return;
       }
+    }
+    // The space typed right after a marker such as "[]" belongs to the marker, not the text
+    if (line && line.type !== 'text' && sel.start.off === 1 && /^\s/.test(Fmt.textOf(line))) {
+      const at = { line: sel.start.line, off: 0 };
+      renderEditor(Fmt.deleteRange(model, at, sel.start).model);
+      setEditorSelection(at);
+      return;
+    }
+    if (changed) {
+      renderEditor(model);
+      if (sel) setEditorSelection(sel.start, sel.end);
+    } else {
+      updateEditorPlaceholder(model);
+      updateCharCount();
+    }
+  }
+
+  noteBodyInput.addEventListener('input', (e) => {
+    if (!e.isComposing) {
+      tidyAfterInput();
+      recordEdit(true);
     }
     triggerAutoSave();
   });
+  noteBodyInput.addEventListener('compositionend', () => {
+    tidyAfterInput();
+    recordEdit(true);
+  });
 
-  // Keydown listener for Tab (indent), Enter, and Backspace in lines
+  noteBodyInput.addEventListener('paste', (e) => {
+    e.preventDefault();
+    const text = e.clipboardData.getData('text/plain').replace(/\r?\n$/, '');
+    if (text) editSelection((model, start, end) => Fmt.insertText(model, start, end, text));
+  });
+
   noteBodyInput.addEventListener('keydown', (e) => {
-    // --- TAB: Indent / Outdent ---
-    if (e.key === 'Tab') {
+    if (e.isComposing) return;
+    const ctrl = (e.ctrlKey || e.metaKey) && !e.altKey;
+    const key = e.key.toLowerCase();
+
+    if (ctrl && (key === 'z' || key === 'y')) {
       e.preventDefault();
-      const sel = window.getSelection();
-      let currentLine = null;
-      if (sel && sel.rangeCount > 0) {
-        currentLine = sel.anchorNode.closest ? sel.anchorNode.closest('.editor-line') : (sel.anchorNode.parentElement ? sel.anchorNode.parentElement.closest('.editor-line') : null);
-      }
-      if (!currentLine) {
-        currentLine = noteBodyInput.querySelector('.editor-line:first-child');
-      }
-      if (!currentLine) return;
-
-      let indent = parseInt(currentLine.dataset.indent || '0', 10);
-
-      if (e.shiftKey) {
-        // Shift + Tab -> Outdent
-        if (indent > 0) {
-          indent--;
-          if (indent === 0) {
-            delete currentLine.dataset.indent;
-          } else {
-            currentLine.dataset.indent = indent;
-          }
-          const bulletDot = currentLine.querySelector('.editor-bullet-dot');
-          if (bulletDot) {
-            bulletDot.textContent = getBulletSymbol(indent);
-          }
-          triggerAutoSave();
-        }
-      } else {
-        // Tab -> Indent
-        if (indent < 6) {
-          indent++;
-          currentLine.dataset.indent = indent;
-          const bulletDot = currentLine.querySelector('.editor-bullet-dot');
-          if (bulletDot) {
-            bulletDot.textContent = getBulletSymbol(indent);
-          }
-          triggerAutoSave();
-        }
-      }
-      return;
-    }
-
-    // --- ENTER: Next Line (inheriting indent) or Outdent if empty ---
-    if (e.key === 'Enter') {
+      if (key === 'y' || e.shiftKey) stepHistory(redoStack, undoStack);
+      else stepHistory(undoStack, redoStack);
+    } else if (ctrl && !e.shiftKey && ['b', 'i', 'u'].includes(key)) {
       e.preventDefault();
-      const sel = window.getSelection();
-      let currentLine = null;
-      if (sel && sel.rangeCount > 0) {
-        currentLine = sel.anchorNode.closest ? sel.anchorNode.closest('.editor-line') : (sel.anchorNode.parentElement ? sel.anchorNode.parentElement.closest('.editor-line') : null);
+      applyInlineFormat(key, { b: 'bold', i: 'italic', u: 'underline' }[key]);
+    } else if (ctrl && e.shiftKey && (e.code === 'Digit8' || key === 'c')) {
+      e.preventDefault();
+      applyLineType(key === 'c' ? 'check' : 'bullet');
+    } else if (e.key === 'Tab') {
+      e.preventDefault();
+      editSelection((model, start, end) => Fmt.indentLines(model, start, end, e.shiftKey ? -1 : 1));
+    } else if (e.key === 'Enter' && !ctrl) {
+      e.preventDefault();
+      editSelection(Fmt.enter);
+    } else if (e.key === 'Backspace') {
+      const sel = getEditorSelection();
+      if (sel && sel.start.off === 0 && sel.end.off === 0 && sel.start.line === sel.end.line) {
+        e.preventDefault();
+        editSelection((model, start) => Fmt.backspaceAtStart(model, start.line));
       }
-      if (!currentLine) {
-        currentLine = noteBodyInput.querySelector('.editor-line:last-child');
-      }
-
-      const isCheck = currentLine && currentLine.classList.contains('checklist-item');
-      const isBullet = currentLine && currentLine.classList.contains('bullet-item');
-      const textSpan = currentLine ? currentLine.querySelector('.editor-line-text') : null;
-      const currentIndent = currentLine ? parseInt(currentLine.dataset.indent || '0', 10) : 0;
-
-      // If user presses Enter on an empty checklist or bullet item:
-      const currentText = textSpan ? textSpan.innerText.replace(/[\r\n\u200B]/g, '').trim() : '';
-      if ((isCheck || isBullet) && currentText === '') {
-        // If it was indented, outdent it first!
-        if (currentIndent > 0) {
-          const newIndent = currentIndent - 1;
-          if (newIndent === 0) {
-            delete currentLine.dataset.indent;
-          } else {
-            currentLine.dataset.indent = newIndent;
-          }
-          const bulletDot = currentLine.querySelector('.editor-bullet-dot');
-          if (bulletDot) {
-            bulletDot.textContent = getBulletSymbol(newIndent);
-          }
-          triggerAutoSave();
-          return;
-        }
-
-        // At level 0 and empty: exit list mode (convert to plain text)
-        currentLine.className = 'editor-line text-item';
-        currentLine.dataset.type = 'text';
-        delete currentLine.dataset.checked;
-        delete currentLine.dataset.indent;
-        currentLine.innerHTML = `<span class="editor-line-text" contenteditable="true"><br></span>`;
-        const span = currentLine.querySelector('.editor-line-text');
-        setCaretToEnd(span);
-        triggerAutoSave();
-        return;
-      }
-
-      // Check if splitting text at cursor
-      let textAfter = '';
-      if (textSpan && sel && sel.rangeCount > 0) {
-        try {
-          const range = sel.getRangeAt(0);
-          const postRange = document.createRange();
-          postRange.selectNodeContents(textSpan);
-          postRange.setStart(range.endContainer, range.endOffset);
-          textAfter = postRange.toString();
-
-          const preRange = document.createRange();
-          preRange.selectNodeContents(textSpan);
-          preRange.setEnd(range.startContainer, range.startOffset);
-          const textBefore = preRange.toString();
-          textSpan.textContent = textBefore;
-          if (!textBefore) textSpan.innerHTML = '<br>';
-        } catch (err) {
-          textAfter = '';
-        }
-      }
-
-      const newLine = document.createElement('div');
-      if (currentIndent > 0) {
-        newLine.dataset.indent = currentIndent;
-      }
-
-      if (isCheck) {
-        newLine.className = 'editor-line checklist-item';
-        newLine.dataset.type = 'check';
-        newLine.dataset.checked = 'false';
-        newLine.innerHTML = `
-          ${createCheckboxButtonHtml(false)}
-          <span class="editor-line-text" contenteditable="true">${textAfter ? escapeHtml(textAfter) : '<br>'}</span>
-        `;
-      } else if (isBullet) {
-        newLine.className = 'editor-line bullet-item';
-        newLine.dataset.type = 'bullet';
-        newLine.innerHTML = `
-          <span class="editor-bullet-dot" contenteditable="false">${getBulletSymbol(currentIndent)}</span>
-          <span class="editor-line-text" contenteditable="true">${textAfter ? escapeHtml(textAfter) : '<br>'}</span>
-        `;
-      } else {
-        newLine.className = 'editor-line text-item';
-        newLine.dataset.type = 'text';
-        newLine.innerHTML = `<span class="editor-line-text" contenteditable="true">${textAfter ? escapeHtml(textAfter) : '<br>'}</span>`;
-      }
-
-      if (currentLine && currentLine.nextSibling) {
-        noteBodyInput.insertBefore(newLine, currentLine.nextSibling);
-      } else {
-        noteBodyInput.appendChild(newLine);
-      }
-
-      const newText = newLine.querySelector('.editor-line-text');
-      setCaretToStart(newText);
-      triggerAutoSave();
-      return;
-    }
-
-    // --- BACKSPACE: Outdent at start of line or remove empty item ---
-    if (e.key === 'Backspace') {
-      const sel = window.getSelection();
-      let currentLine = null;
-      if (sel && sel.rangeCount > 0) {
-        currentLine = sel.anchorNode.closest ? sel.anchorNode.closest('.editor-line') : (sel.anchorNode.parentElement ? sel.anchorNode.parentElement.closest('.editor-line') : null);
-      }
-
-      if (currentLine) {
-        const textSpan = currentLine.querySelector('.editor-line-text');
-        const text = textSpan ? textSpan.innerText.replace(/[\r\n\u200B]/g, '').trim() : '';
-        const currentIndent = parseInt(currentLine.dataset.indent || '0', 10);
-
-        let isAtStart = false;
-        if (sel && sel.rangeCount > 0) {
-          const range = sel.getRangeAt(0);
-          if (range.collapsed && range.startOffset === 0) {
-            isAtStart = true;
-          }
-        }
-
-        // If indented and cursor is at start of line:
-        if (currentIndent > 0 && (text === '' || isAtStart)) {
-          e.preventDefault();
-          const newIndent = currentIndent - 1;
-          if (newIndent === 0) {
-            delete currentLine.dataset.indent;
-          } else {
-            currentLine.dataset.indent = newIndent;
-          }
-          const bulletDot = currentLine.querySelector('.editor-bullet-dot');
-          if (bulletDot) {
-            bulletDot.textContent = getBulletSymbol(newIndent);
-          }
-          triggerAutoSave();
-          return;
-        }
-
-        if (text === '') {
-          if (currentLine.classList.contains('checklist-item') || currentLine.classList.contains('bullet-item')) {
-            e.preventDefault();
-            currentLine.className = 'editor-line text-item';
-            currentLine.dataset.type = 'text';
-            delete currentLine.dataset.checked;
-            delete currentLine.dataset.indent;
-            currentLine.innerHTML = `<span class="editor-line-text" contenteditable="true"><br></span>`;
-            const span = currentLine.querySelector('.editor-line-text');
-            setCaretToEnd(span);
-            triggerAutoSave();
-            return;
-          } else if (noteBodyInput.children.length > 1) {
-            e.preventDefault();
-            const prevLine = currentLine.previousElementSibling;
-            currentLine.remove();
-            if (prevLine) {
-              const prevSpan = prevLine.querySelector('.editor-line-text') || prevLine;
-              setCaretToEnd(prevSpan);
-            }
-            triggerAutoSave();
-            return;
-          }
+    } else if (e.key === 'Delete') {
+      const sel = getEditorSelection();
+      const model = sel && readEditor();
+      if (sel && sel.start.line === sel.end.line && sel.start.off === sel.end.off &&
+        sel.end.off === Fmt.textOf(model[sel.end.line]).length) {
+        e.preventDefault();
+        if (sel.end.line < model.length - 1) {
+          editSelection((m, start) => Fmt.deleteRange(m, start, { line: start.line + 1, off: 0 }));
         }
       }
     }
@@ -2042,7 +1919,6 @@
   if (btnCaptionClose) btnCaptionClose.addEventListener('click', closeNoteEditor);
   if (btnCloseNote) btnCloseNote.addEventListener('click', closeNoteEditor);
   if (btnDeleteNote) btnDeleteNote.addEventListener('click', deleteCurrentNote);
-
 
   if (btnManualSaveBottom) {
     btnManualSaveBottom.addEventListener('click', (e) => {
@@ -2149,7 +2025,7 @@
         break;
       }
     }
-    document.querySelectorAll('.size-preset-btn').forEach(btn => {
+    document.querySelectorAll('.size-preset-btn[data-preset]').forEach(btn => {
       btn.classList.toggle('active', btn.dataset.preset === matchedKey);
     });
   }
@@ -2209,7 +2085,7 @@
       }
     });
 
-    document.querySelectorAll('.size-preset-btn').forEach(btn => {
+    document.querySelectorAll('.size-preset-btn[data-preset]').forEach(btn => {
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
         applySizePreset(btn.dataset.preset);
@@ -2451,34 +2327,6 @@
     saveAppState();
   });
 
-  // Mark all complete
-  if (btnCompleteNote) {
-    btnCompleteNote.addEventListener('click', () => {
-      if (!currentEditingId) return;
-      const note = notes.find(n => n.id === currentEditingId);
-      if (!note) return;
-
-      // Toggle checklist states or strikethroughs
-      const lines = note.content.split('\n');
-      const updated = lines.map(line => {
-        if (line.startsWith('[ ] ')) return line.replace('[ ] ', '[x] ');
-        if (line.startsWith('• ') && !line.includes('✓')) return line + ' ✓';
-        return line;
-      }).join('\n');
-
-      note.content = updated;
-      setEditorContent(updated);
-      triggerAutoSave();
-    });
-  }
-
-  // Close when clicking backdrop
-  editorOverlay.addEventListener('click', (e) => {
-    if (e.target === editorOverlay) {
-      closeNoteEditor();
-    }
-  });
-
   // --- Search Filter ---
   notesSearchInput.addEventListener('input', (e) => {
     searchQuery = e.target.value.trim();
@@ -2510,31 +2358,40 @@
   });
 
   // --- Windows Dark / Light Theme Switcher ---
-  btnThemeToggle.addEventListener('click', () => {
-    const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
-    const newTheme = isDark ? 'light' : 'dark';
+  const systemDark = window.matchMedia('(prefers-color-scheme: dark)');
 
-    document.documentElement.setAttribute('data-theme', newTheme);
-    document.body.classList.toggle('theme-dark', !isDark);
-    document.body.classList.toggle('theme-light', isDark);
+  function applyTheme(theme) {
+    const isDark = theme === 'system' ? systemDark.matches : theme !== 'light';
+    document.documentElement.setAttribute('data-theme', isDark ? 'dark' : 'light');
+    document.body.classList.toggle('theme-dark', isDark);
+    document.body.classList.toggle('theme-light', !isDark);
+    iconThemeDark.classList.toggle('hidden', !isDark);
+    iconThemeLight.classList.toggle('hidden', isDark);
+    const [from, to] = isDark ? ['light', 'dark'] : ['dark', 'light'];
+    document.body.classList.replace(`wallpaper-bloom-${from}`, `wallpaper-bloom-${to}`);
+  }
 
-    if (newTheme === 'light') {
-      iconThemeDark.classList.add('hidden');
-      iconThemeLight.classList.remove('hidden');
-      if (document.body.classList.contains('wallpaper-bloom-dark')) {
-        document.body.classList.remove('wallpaper-bloom-dark');
-        document.body.classList.add('wallpaper-bloom-light');
-      }
-    } else {
-      iconThemeDark.classList.remove('hidden');
-      iconThemeLight.classList.add('hidden');
-      if (document.body.classList.contains('wallpaper-bloom-light')) {
-        document.body.classList.remove('wallpaper-bloom-light');
-        document.body.classList.add('wallpaper-bloom-dark');
-      }
-    }
+  function setTheme(theme) {
+    appState.theme = theme;
+    applyTheme(theme);
+    saveAppState();
     playFluentSound('click');
+  }
+
+  systemDark.addEventListener('change', () => applyTheme(appState.theme));
+  btnThemeToggle.addEventListener('click', () => {
+    setTheme(document.body.classList.contains('theme-dark') ? 'light' : 'dark');
   });
+
+  // --- Always On Top ---
+  function setAlwaysOnTop(isOnTop) {
+    appState.isAlwaysOnTop = isOnTop;
+    const btnDockPin = document.getElementById('btn-dock-pin');
+    btnDockPin.classList.toggle('active', isOnTop);
+    btnDockPin.title = isOnTop ? 'Always On Top: Pinned (Click to unpin)' : 'Always On Top: Unpinned (Click to pin)';
+    if (isElectron) window.electronAPI.setAlwaysOnTop(isOnTop);
+    saveAppState();
+  }
 
   // --- Audio Toggle ---
   if (btnSoundToggle) {
@@ -2555,7 +2412,7 @@
 
   // --- Reset Sample Data ---
   btnResetDemo.addEventListener('click', () => {
-    if (confirm('Reset to sample sticky notes from the video?')) {
+    if (confirm('Reset to the sample sticky notes?')) {
       notes = JSON.parse(JSON.stringify(DEFAULT_NOTES));
       saveNotes();
       renderDockTabs();
@@ -2607,7 +2464,6 @@
     if (targetTab) {
       targetTab.classList.add('keyboard-focus');
       handleTabMouseEnter(note, targetTab);
-      expandNativeWindow();
       targetTab.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
       playFluentSound('peek');
     }
@@ -2615,7 +2471,7 @@
 
   window.addEventListener('keydown', (e) => {
     // Ctrl + N: New Note
-    if (e.ctrlKey && e.key.toLowerCase() === 'n') {
+    if (e.ctrlKey && !e.altKey && e.key.toLowerCase() === 'n') {
       e.preventDefault();
       const note = createNewNote();
       openNoteEditor(note.id);
@@ -2624,33 +2480,26 @@
 
     // Escape: Close Editor or Peek Card or Search
     if (e.key === 'Escape') {
-      if (dockSearchPopup && !dockSearchPopup.classList.contains('hidden')) {
-        dockSearchPopup.classList.add('hidden');
-        collapseNativeWindow();
-      }
+      closePanels();
+      closeQuickCapture();
+      if (dockSearchPopup) dockSearchPopup.classList.add('hidden');
       closeNoteEditor();
       hidePeekCard();
       return;
     }
 
     // Ctrl + F: Focus Search
-    if (e.ctrlKey && e.key.toLowerCase() === 'f') {
+    if (e.ctrlKey && !e.altKey && e.key.toLowerCase() === 'f') {
       e.preventDefault();
-      if (dockSearchPopup && dockSearchInput) {
-        expandNativeWindow();
-        dockSearchPopup.classList.remove('hidden');
-        dockSearchInput.focus();
-      } else if (notesSearchInput) {
-        notesSearchInput.focus();
-      }
+      openSearch();
       return;
     }
 
     // Keyboard Arrow Navigation (↑ / ↓) through Docked Tabs
     const isEditorOpen = !editorOverlay.classList.contains('hidden');
-    const isTypingInEditor = (e.target === noteTitleInput || e.target === noteBodyInput);
+    const isInField = e.target.closest && e.target.closest('.fluent-panel');
 
-    if (!isEditorOpen && !isTypingInEditor) {
+    if (!isEditorOpen && !isInField) {
       const visibleNotes = getVisibleNotes();
       if (visibleNotes.length > 0) {
         if (e.key === 'ArrowDown') {
@@ -2678,134 +2527,49 @@
   });
 
   // --- Helpers ---
-  function escapeHtml(text) {
-    const div = document.createElement('div');
-    div.textContent = text;
-    return div.innerHTML;
-  }
-
-  function autoLinkUrls(text) {
-    const urlPattern = /(https?:\/\/[^\s<]+)/g;
-    return text.replace(urlPattern, url => {
-      return `<a href="${url}" target="_blank" rel="noopener noreferrer" class="peek-link" onclick="event.stopPropagation()">${url}</a>`;
-    });
-  }
-
-  function formatContentToHtml(content) {
-    if (!content) return '<span style="opacity:0.5; font-style:italic">Empty note...</span>';
-    const lines = content.split('\n');
-    return lines.map((rawLine, idx) => {
-      let indent = 0;
-      let line = rawLine;
-      const leadingMatch = rawLine.match(/^([ \t]+)/);
-      if (leadingMatch) {
-        const spaces = leadingMatch[1].replace(/\t/g, '  ').length;
-        indent = Math.min(6, Math.floor(spaces / 2));
-        line = rawLine.slice(leadingMatch[1].length);
+  function formatContentToHtml(note) {
+    if (!note.content) return '<span style="opacity:0.5; font-style:italic">Empty note...</span>';
+    return Fmt.parse(note.content, note.formats).map((line, idx) => {
+      const text = Fmt.runsToLinkedHtml(line.runs);
+      if (line.type === 'text') return `<div>${text || '<br>'}</div>`;
+      const indent = line.indent > 0 ? ` style="margin-left: ${line.indent * 16}px;"` : '';
+      if (line.type === 'bullet') {
+        return `<div class="peek-bullet-line"${indent}><span class="peek-bullet-dot">${getBulletSymbol(line.indent)}</span><span>${text}</span></div>`;
       }
-      const indentStyle = indent > 0 ? ` style="margin-left: ${indent * 16}px;"` : '';
-      const safe = escapeHtml(line);
-
-      // Checklist: checked item
-      if (/^(\•\s*|[-]\s*)?\[[xX]\]\s*/.test(safe) || (/^(\•\s*|[-]\s*)?✓\s*/.test(safe) && !safe.startsWith('• '))) {
-        const text = autoLinkUrls(safe.replace(/^(\•\s*|[-]\s*)?(\[[xX]\]|✓)\s*/, ''));
-        return `<div class="peek-bullet-line interactive-check checked"${indentStyle} data-line-idx="${idx}" title="Click to uncheck">
-          <span style="display:inline-flex; align-items:center; font-size:15px; margin-right:4px;">☑</span>
-          <span style="text-decoration: line-through; text-decoration-thickness: 1.5px; opacity: 0.92;">${text}</span>
-        </div>`;
-      }
-      // Checklist: unchecked item
-      if (/^(\•\s*|[-]\s*)?\[\s*\]\s*/.test(safe)) {
-        const text = autoLinkUrls(safe.replace(/^(\•\s*|[-]\s*)?\[\s*\]\s*/, ''));
-        return `<div class="peek-bullet-line interactive-check"${indentStyle} data-line-idx="${idx}" title="Click to check">
-          <span style="display:inline-flex; align-items:center; font-size:15px; margin-right:4px;">☐</span>
-          <span>${text}</span>
-        </div>`;
-      }
-      // Bullet item
-      if (safe.startsWith('• ') || safe.startsWith('- ')) {
-        const text = autoLinkUrls(safe.replace(/^[•-]\s*/, ''));
-        const dot = getBulletSymbol(indent);
-        return `<div class="peek-bullet-line"${indentStyle} data-line-idx="${idx}">
-          <span class="peek-bullet-dot">${dot}</span>
-          <span>${text}</span>
-        </div>`;
-      }
-      return `<div${indentStyle}>${autoLinkUrls(safe)}</div>`;
+      return `<div class="peek-bullet-line interactive-check${line.checked ? ' checked' : ''}"${indent} data-line-idx="${idx}" title="Click to ${line.checked ? 'uncheck' : 'check'}"><span class="peek-check-box">${line.checked ? '☑' : '☐'}</span><span class="peek-check-text">${text}</span></div>`;
     }).join('');
+  }
+
+  function toggleNoteCheck(note, lineIdx) {
+    const isOpen = note.id === currentEditingId;
+    if (isOpen) applyEditorToNote();
+    note.content = Fmt.toggleCheck(note.content, lineIdx);
+    note.updatedAt = Date.now();
+    if (isOpen) {
+      // The same note is open beside the preview: show the tick there too, or it would be overwritten
+      renderEditor(Fmt.parse(note.content, note.formats));
+      recordEdit(false);
+    }
+    saveNotes();
+    playFluentSound('click');
   }
 
   // Allow checking off items directly inside the peek card
   peekBody.addEventListener('click', (e) => {
     const checkLine = e.target.closest('.interactive-check');
-    if (!checkLine) return;
+    if (!checkLine || e.target.closest('a')) return;
     e.stopPropagation(); // prevent opening editor when toggling an item
-    const lineIdx = parseInt(checkLine.dataset.lineIdx, 10);
-    if (!activePeekId || isNaN(lineIdx)) return;
     const note = notes.find(n => n.id === activePeekId);
     if (!note) return;
-
-    const lines = note.content.split('\n');
-    if (lineIdx >= 0 && lineIdx < lines.length) {
-      const line = lines[lineIdx];
-      if (line.startsWith('[ ] ')) {
-        lines[lineIdx] = line.replace('[ ] ', '[x] ');
-      } else if (line.startsWith('[x] ')) {
-        lines[lineIdx] = line.replace('[x] ', '[ ] ');
-      } else if (line.startsWith('• ') || line.startsWith('- ')) {
-        if (line.includes('✓')) {
-          lines[lineIdx] = line.replace(' ✓', '');
-        } else {
-          lines[lineIdx] = line + ' ✓';
-        }
-      }
-      note.content = lines.join('\n');
-      note.updatedAt = Date.now();
-      saveNotes();
-      peekBody.innerHTML = formatContentToHtml(note.content);
-      peekTimestamp.textContent = formatRelativeTime(note.updatedAt);
-      renderPinnedNotes();
-      playFluentSound('click');
-    }
+    toggleNoteCheck(note, Number(checkLine.dataset.lineIdx));
+    peekBody.innerHTML = formatContentToHtml(note);
+    renderPinnedNotes();
   });
 
-  // --- Dynamic Window Resizing (Eliminates the Click Barrier) ---
-  function expandNativeWindow() {
-    if (window.pywebview && window.pywebview.api && window.pywebview.api.expand_window) {
-      window.pywebview.api.expand_window();
-    }
-  }
-
-  function collapseNativeWindow() {
-    if (!editorOverlay.classList.contains('hidden')) return;
-    if (activePeekId) return;
-    const searchPopup = document.getElementById('dock-search-popup');
-    if (searchPopup && !searchPopup.classList.contains('hidden')) return;
-    if (window.pywebview && window.pywebview.api && window.pywebview.api.collapse_window) {
-      window.pywebview.api.collapse_window();
-    }
-  }
-
-  // --- Native Desktop Widget & Electron/PyWebView Integration ---
-  const urlParams = new URLSearchParams(window.location.search);
-  const isWidgetParam = urlParams.get('mode') === 'widget';
-  const isElectron = !!(window.electronAPI && window.electronAPI.isElectron);
-  const isNativeWidget = isElectron || isWidgetParam || (window.location.protocol === 'file:') || (window.pywebview !== undefined);
+  // --- Native Desktop Widget Integration ---
+  const isWidgetParam = new URLSearchParams(window.location.search).get('mode') === 'widget';
+  const isNativeWidget = isElectron || isWidgetParam || window.location.protocol === 'file:';
   const btnWidgetToggle = document.getElementById('btn-widget-toggle');
-
-  const btnWidgetNewNote = document.getElementById('btn-widget-new-note');
-  const widgetNoteSwitcher = document.getElementById('widget-note-switcher');
-
-  function updateWidgetNoteSwitcher(activeId) {
-    if (!widgetNoteSwitcher) return;
-    widgetNoteSwitcher.innerHTML = '<option value="" disabled selected>📋 Notes</option>';
-    notes.forEach(note => {
-      const opt = document.createElement('option');
-      opt.value = note.id;
-      opt.textContent = `📝 ${(note.title || 'Untitled note').substring(0, 18)}`;
-      widgetNoteSwitcher.appendChild(opt);
-    });
-  }
 
   const btnDockExit = document.getElementById('btn-dock-exit');
   const btnDockSearch = document.getElementById('btn-dock-search');
@@ -2813,62 +2577,40 @@
   const dockSearchInput = document.getElementById('dock-search-input');
   const btnDockSearchClose = document.getElementById('btn-dock-search-close');
 
+  function openSearch() {
+    if (isDockCollapsed) expandDock();
+    dockSearchPopup.classList.remove('hidden');
+    dockSearchInput.focus();
+    dockSearchInput.select();
+  }
+
   function setupNativeWidgetMode() {
-    // In Electron, handle mouse enter / leave for click-through
-    if (window.electronAPI && window.electronAPI.isElectron) {
-      if (winEdgeDock) {
-        winEdgeDock.addEventListener('mouseenter', () => {
-          if (!isDockCollapsed) {
-            window.electronAPI.setIgnoreMouseEvents(false);
-          }
-        });
-        winEdgeDock.addEventListener('mouseleave', () => {
-          if (editorOverlay.classList.contains('hidden')) {
-            window.electronAPI.setIgnoreMouseEvents(true, { forward: true });
-          }
-        });
-      }
-
-      if (window.electronAPI.onToggleCollapse) {
-        window.electronAPI.onToggleCollapse(() => {
-          toggleDockCollapse();
-        });
-      }
-
-      if (window.electronAPI.onToggleDockSide) {
-        window.electronAPI.onToggleDockSide(() => {
-          const newSide = currentDockSide === 'right' ? 'left' : 'right';
-          applyDockSide(newSide);
-          appState.dockSide = newSide;
-          saveAppState();
-        });
-      }
-
-      if (peekCard) {
-        peekCard.addEventListener('mouseenter', () => {
-          window.electronAPI.setIgnoreMouseEvents(false);
-        });
-        peekCard.addEventListener('mouseleave', () => {
-          if (editorOverlay.classList.contains('hidden')) {
-            window.electronAPI.setIgnoreMouseEvents(true, { forward: true });
-          }
-        });
-      }
-
-      // Start with transparent areas click-through
-      window.electronAPI.setIgnoreMouseEvents(true, { forward: true });
+    if (isElectron) {
+      window.electronAPI.onToggleCollapse(toggleDockCollapse);
+      window.electronAPI.onToggleDockSide(() => setDockSide(currentDockSide === 'right' ? 'left' : 'right'));
+      window.electronAPI.onSearchTrigger(() => {
+        closeNoteEditor();
+        openSearch();
+      });
+      window.electronAPI.onSettingsTrigger(openSettings);
+      window.electronAPI.onQuickCaptureTrigger(openQuickCapture);
+      window.electronAPI.onClipTrigger(saveClip);
     }
 
     // Dock search popover
     if (btnDockSearch && dockSearchPopup && dockSearchInput) {
       btnDockSearch.addEventListener('click', () => {
-        if (window.electronAPI && window.electronAPI.isElectron) {
-          window.electronAPI.setIgnoreMouseEvents(false);
-        }
-        dockSearchPopup.classList.toggle('hidden');
-        if (!dockSearchPopup.classList.contains('hidden')) {
-          dockSearchInput.focus();
-        }
+        if (dockSearchPopup.classList.contains('hidden')) openSearch();
+        else dockSearchPopup.classList.add('hidden');
+      });
+
+      dockSearchInput.addEventListener('keydown', (e) => {
+        // Enter opens the first match unless the arrow keys picked another one
+        const [first] = getVisibleNotes();
+        if (e.key !== 'Enter' || !first || activePeekId || keyboardNavIndex !== -1) return;
+        e.preventDefault();
+        e.stopPropagation();
+        openNoteEditor(first.id);
       });
 
       dockSearchInput.addEventListener('input', (e) => {
@@ -2916,74 +2658,11 @@
       });
     }
 
-    // Toggle Always On Top button
-    const btnDockPin = document.getElementById('btn-dock-pin');
-    let isAlwaysOnTop = true;
-    if (btnDockPin) {
-      btnDockPin.addEventListener('click', (e) => {
-        e.stopPropagation();
-        isAlwaysOnTop = !isAlwaysOnTop;
-        btnDockPin.classList.toggle('active', isAlwaysOnTop);
-        btnDockPin.title = isAlwaysOnTop ? 'Always On Top: Pinned (Click to unpin)' : 'Always On Top: Unpinned (Click to pin)';
-        if (window.electronAPI && window.electronAPI.setAlwaysOnTop) {
-          window.electronAPI.setAlwaysOnTop(isAlwaysOnTop);
-        }
-        playFluentSound('click');
-        showEditorSaveToast(isAlwaysOnTop ? '📌 Pinned: Always on top' : '🔓 Unpinned: Normal desktop window');
-      });
-    }
-
-    // Copy note text to clipboard
-    const btnCopyNote = document.getElementById('btn-copy-note');
-    if (btnCopyNote) {
-      btnCopyNote.addEventListener('click', () => {
-        if (!currentEditingId) return;
-        const note = notes.find(n => n.id === currentEditingId);
-        if (!note) return;
-        const fullText = `# ${note.title}\n\n${note.content}`;
-        navigator.clipboard.writeText(fullText).then(() => {
-          const origText = btnCopyNote.textContent;
-          btnCopyNote.textContent = '✓ Copied!';
-          playFluentSound('save');
-          setTimeout(() => { btnCopyNote.textContent = origText; }, 1500);
-        });
-      });
-    }
-
-    // Export note as Markdown (.md)
-    const btnExportNote = document.getElementById('btn-export-note');
-    if (btnExportNote) {
-      btnExportNote.addEventListener('click', () => {
-        if (!currentEditingId) return;
-        const note = notes.find(n => n.id === currentEditingId);
-        if (!note) return;
-        const mdContent = `# ${note.title}\n\n${note.content}\n\n*Created with Windows 11 Sticky Notes Widget*`;
-        const blob = new Blob([mdContent], { type: 'text/markdown;charset=utf-8;' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `${note.title.toLowerCase().replace(/[^a-z0-9]/g, '_') || 'note'}.md`;
-        a.click();
-        URL.revokeObjectURL(url);
-        playFluentSound('save');
-      });
-    }
-
-    if (btnCaptionClose) {
-      btnCaptionClose.addEventListener('click', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        closeNoteEditor();
-      });
-    }
-
-    if (btnCaptionMinimize) {
-      btnCaptionMinimize.addEventListener('click', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        closeNoteEditor();
-      });
-    }
+    document.getElementById('btn-dock-pin').addEventListener('click', (e) => {
+      e.stopPropagation();
+      setAlwaysOnTop(!appState.isAlwaysOnTop);
+      playFluentSound('click');
+    });
 
     if (isNativeWidget) {
       document.body.classList.add('native-widget-mode');
@@ -3000,12 +2679,6 @@
           });
         }
 
-        if (window.electronAPI.onBeforeQuit) {
-          window.electronAPI.onBeforeQuit(() => {
-            flushSave();
-            saveAppState();
-          });
-        }
       }
     } else {
       // Browser mode: Widget Mode button toggles transparent desktop overlay
@@ -3045,14 +2718,11 @@
   const btnToastDismiss = document.getElementById('btn-toast-dismiss');
   if (btnUndoDelete) {
     btnUndoDelete.addEventListener('click', () => {
-      undoDelete();
+      runUndo();
     });
   }
   if (btnToastDismiss) {
-    btnToastDismiss.addEventListener('click', () => {
-      const toast = document.getElementById('undo-toast');
-      if (toast) toast.classList.add('hidden');
-    });
+    btnToastDismiss.addEventListener('click', hideUndoToast);
   }
 
   // --- Keyboard Shortcuts ---
@@ -3064,41 +2734,322 @@
     }
   });
 
-  // --- System Tray IPC Handlers ---
-  window.createNewNoteFromTray = () => {
-    expandNativeWindow();
-    const note = createNewNote();
-    openNoteEditor(note.id);
-  };
+  // --- Reminders ---
+  const reminderPopover = document.getElementById('reminder-popover');
+  const reminderInput = document.getElementById('reminder-input');
+  const reminderStack = document.getElementById('reminder-stack');
+  const btnReminder = document.getElementById('btn-reminder');
+  let shownReminders = '';
 
-  window.openNoteByTitleOrFirst = (title) => {
-    expandNativeWindow();
-    const note = notes.find(n => n.title.toLowerCase() === title.toLowerCase()) || notes[0];
-    if (note) {
-      openNoteEditor(note.id);
+  function formatReminder(time) {
+    return new Date(time).toLocaleString([], { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+  }
+
+  function toLocalInputValue(time) {
+    const d = new Date(time);
+    return new Date(time - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+  }
+
+  function reminderPreset(key) {
+    const d = new Date();
+    if (key === 'hour') return d.getTime() + 60 * 60 * 1000;
+    if (key === 'evening') {
+      d.setHours(18, 0, 0, 0);
+      if (d.getTime() <= Date.now()) d.setDate(d.getDate() + 1);
+      return d.getTime();
     }
-  };
+    d.setDate(d.getDate() + (key === 'week' ? 7 : 1));
+    d.setHours(9, 0, 0, 0);
+    return d.getTime();
+  }
 
-  window.toggleDockVisibility = () => {
-    if (!editorOverlay.classList.contains('hidden')) {
-      closeNoteEditor();
-    } else {
-      expandNativeWindow();
-      if (notes.length > 0) {
-        openNoteEditor(notes[0].id);
-      } else {
-        createNewNote();
+  function updateReminderUI(note) {
+    btnReminder.classList.toggle('active', !!note.reminderAt);
+    btnReminder.title = note.reminderAt ? `Reminder: ${formatReminder(note.reminderAt)}` : 'Remind me';
+    document.getElementById('btn-reminder-clear').classList.toggle('hidden', !note.reminderAt);
+    reminderInput.value = toLocalInputValue(note.reminderAt || reminderPreset('hour'));
+  }
+
+  function setReminder(noteId, time) {
+    const note = notes.find(n => n.id === noteId);
+    if (!note) return;
+    if (time) note.reminderAt = time;
+    else delete note.reminderAt;
+    saveNotes();
+    renderDockTabs();
+    if (noteId === currentEditingId) updateReminderUI(note);
+    checkReminders();
+  }
+
+  /** Shows a card for every reminder that is due. It stays until answered, even across restarts. */
+  function checkReminders() {
+    if (!isDiskReady) return;
+    const due = notes.filter(n => n.reminderAt && n.reminderAt <= Date.now());
+    const key = due.map(n => n.id + n.reminderAt).join();
+    if (key === shownReminders) return;
+    const isNew = due.some(n => !shownReminders.includes(n.id + n.reminderAt));
+    shownReminders = key;
+
+    reminderStack.innerHTML = due.map(n => `
+      <div class="fluent-toast reminder-card" role="alert" data-id="${Fmt.escapeHtml(n.id)}">
+        <div class="reminder-text"><strong>⏰ ${Fmt.escapeHtml(n.title)}</strong><span>${formatReminder(n.reminderAt)}</span></div>
+        <button class="toast-action-btn" data-action="open">Open</button>
+        <button class="panel-btn" data-action="snooze">Snooze 10 min</button>
+        <button class="panel-btn" data-action="dismiss">Dismiss</button>
+      </div>`).join('');
+    if (isNew) {
+      if (isElectron) window.electronAPI.showWindow();
+      playFluentSound('save');
+    }
+    refreshClickThroughSoon();
+  }
+
+  reminderStack.addEventListener('click', (e) => {
+    const button = e.target.closest('button');
+    if (!button) return;
+    const id = button.closest('.reminder-card').dataset.id;
+    setReminder(id, button.dataset.action === 'snooze' ? Date.now() + 10 * 60 * 1000 : null);
+    if (button.dataset.action === 'open') openNoteEditor(id);
+  });
+
+  btnReminder.addEventListener('click', (e) => {
+    e.stopPropagation();
+    editorSizePopover.classList.add('hidden');
+    reminderPopover.classList.toggle('hidden');
+  });
+  btnEditorSizePresets.addEventListener('click', () => reminderPopover.classList.add('hidden'));
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('#reminder-popover')) reminderPopover.classList.add('hidden');
+  });
+  reminderPopover.addEventListener('click', (e) => {
+    const button = e.target.closest('button');
+    if (!button || !currentEditingId) return;
+    let time = null;
+    if (button.dataset.remind === 'custom') {
+      time = new Date(reminderInput.value).getTime();
+      if (!(time > Date.now())) {
+        showEditorSaveToast('Pick a time in the future');
+        return;
       }
+    } else if (button.dataset.remind) {
+      time = reminderPreset(button.dataset.remind);
     }
-  };
+    setReminder(currentEditingId, time);
+    reminderPopover.classList.add('hidden');
+    showEditorSaveToast(time ? `⏰ ${formatReminder(time)}` : 'Reminder removed');
+  });
+
+  // --- Quick Capture ---
+  const quickCapture = document.getElementById('quick-capture');
+  const quickInput = document.getElementById('quick-input');
+  const quickReminder = document.getElementById('quick-reminder');
+  let ignoreQuickReminder = false;
+  let lastClip = null;
+
+  /** Uses the first line that says something as the title. */
+  function titleFrom(text) {
+    const line = text.split('\n').map(raw => Fmt.textOf(Fmt.parseLine(raw)).trim()).find(Boolean) || 'Untitled note';
+    return line.length > 80 ? `${line.slice(0, 79)}…` : line;
+  }
+
+  function findQuickReminder() {
+    return ignoreQuickReminder ? null : window.QuickParse.parseReminder(quickInput.value);
+  }
+
+  function updateQuickCapture() {
+    if (!quickInput.value.trim()) ignoreQuickReminder = false;
+    const found = findQuickReminder();
+    quickReminder.classList.toggle('hidden', !found);
+    if (found) quickReminder.firstElementChild.textContent = `⏰ ${formatReminder(found.time)}`;
+    quickInput.style.height = 'auto';
+    quickInput.style.height = `${Math.min(quickInput.scrollHeight, 160)}px`;
+  }
+
+  function openQuickCapture() {
+    quickCapture.classList.remove('hidden');
+    updateQuickCapture();
+    quickInput.focus();
+    quickInput.select(); // unfinished text from last time is still there; typing replaces it
+    refreshClickThroughSoon();
+  }
+
+  /** Hides the box and hands the keyboard back to the app the user was in. */
+  function closeQuickCapture() {
+    if (quickCapture.classList.contains('hidden')) return;
+    quickCapture.classList.add('hidden');
+    quickInput.blur();
+    refreshClickThroughSoon();
+    if (isElectron) window.electronAPI.finishCapture();
+  }
+
+  function saveQuickCapture() {
+    const text = quickInput.value.replace(/\r\n?/g, '\n').trim();
+    if (!text) {
+      closeQuickCapture();
+      return;
+    }
+    const found = findQuickReminder();
+    // The full text is always kept, so a misread time never loses any words
+    const fields = { title: titleFrom((found && found.text) || text), content: text };
+    if (found) fields.reminderAt = found.time;
+    const note = createNewNote(fields);
+    quickInput.value = '';
+    ignoreQuickReminder = false;
+    closeQuickCapture();
+    playFluentSound('save');
+    showUndoToast(found ? `Saved · ⏰ ${formatReminder(found.time)}` : 'Saved to your notes', () => deleteNoteById(note.id));
+  }
+
+  quickInput.addEventListener('input', updateQuickCapture);
+  quickInput.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
+    e.preventDefault();
+    e.stopPropagation();
+    saveQuickCapture();
+  });
+  document.getElementById('btn-quick-save').addEventListener('click', saveQuickCapture);
+  document.getElementById('btn-quick-no-reminder').addEventListener('click', () => {
+    ignoreQuickReminder = true;
+    updateQuickCapture();
+    quickInput.focus();
+  });
+
+  /** Turns text copied in another app into a note, without taking the keyboard away from that app. */
+  function saveClip(clip) {
+    const text = String(clip || '').replace(/\r\n?/g, '\n').trim();
+    if (!text) {
+      showUndoToast('Copy some text first, then press Ctrl+Alt+K');
+      return;
+    }
+    if (lastClip && lastClip.text === text && notes.some(n => n.id === lastClip.id)) {
+      showUndoToast('That text is already saved');
+      return;
+    }
+    const note = createNewNote({ title: titleFrom(text), content: text });
+    lastClip = { text, id: note.id };
+    playFluentSound('save');
+    showUndoToast('Copied text saved as a note', () => deleteNoteById(note.id));
+  }
+
+  // --- Settings & Recently Deleted Panels ---
+  const settingsPanel = document.getElementById('settings-panel');
+  const trashPanel = document.getElementById('trash-panel');
+  const trashList = document.getElementById('trash-list');
+  const btnEmptyTrash = document.getElementById('btn-empty-trash');
+  const settingTheme = document.getElementById('setting-theme');
+  const settingSide = document.getElementById('setting-side');
+  const settingDisplay = document.getElementById('setting-display');
+  const settingSound = document.getElementById('setting-sound');
+  const settingOnTop = document.getElementById('setting-ontop');
+  const settingAutoStart = document.getElementById('setting-autostart');
+
+  function closePanels() {
+    settingsPanel.classList.add('hidden');
+    trashPanel.classList.add('hidden');
+    refreshClickThroughSoon();
+  }
+
+  async function openSettings() {
+    closePanels();
+    hidePeekCard();
+    settingTheme.value = appState.theme;
+    settingSide.value = currentDockSide;
+    settingSound.checked = isSoundEnabled;
+    settingOnTop.checked = appState.isAlwaysOnTop;
+    settingsPanel.classList.remove('hidden');
+    settingsPanel.querySelectorAll('.desktop-only').forEach(row => row.classList.toggle('hidden', !isElectron));
+    refreshClickThroughSoon();
+    if (!isElectron) return;
+
+    const info = await window.electronAPI.getSystemInfo();
+    settingAutoStart.checked = info.autoStart;
+    settingDisplay.innerHTML = info.displays.map(d =>
+      `<option value="${d.id}"${d.current ? ' selected' : ''}>${Fmt.escapeHtml(d.label)}</option>`).join('');
+    document.getElementById('setting-display-row').classList.toggle('hidden', info.displays.length < 2);
+    const warning = document.getElementById('hotkey-warning');
+    warning.classList.toggle('hidden', !info.unavailableHotkeys.length);
+    warning.textContent = `Another app is already using ${info.unavailableHotkeys.join(', ')}.`;
+  }
+
+  function renderTrash() {
+    trashList.innerHTML = trash.map(item => {
+      const days = Math.max(1, Math.ceil(TRASH_DAYS - (Date.now() - item.deletedAt) / 86400000));
+      return `
+        <div class="trash-item theme-note-${Fmt.escapeHtml(item.note.color)}" data-id="${Fmt.escapeHtml(item.note.id)}">
+          <div class="trash-text"><strong>${Fmt.escapeHtml(item.note.title)}</strong><span>${days} day${days === 1 ? '' : 's'} left</span></div>
+          <button class="panel-btn">Restore</button>
+        </div>`;
+    }).join('') || '<p class="panel-empty">Nothing here. Deleted notes stay for 30 days.</p>';
+    btnEmptyTrash.classList.toggle('hidden', !trash.length);
+    btnEmptyTrash.textContent = 'Empty';
+    delete btnEmptyTrash.dataset.confirm;
+  }
+
+  document.getElementById('btn-dock-settings').addEventListener('click', () => {
+    if (settingsPanel.classList.contains('hidden')) openSettings();
+    else closePanels();
+  });
+  document.querySelectorAll('.panel-close').forEach(btn => btn.addEventListener('click', closePanels));
+  document.getElementById('btn-open-trash').addEventListener('click', () => {
+    closePanels();
+    renderTrash();
+    trashPanel.classList.remove('hidden');
+  });
+  document.getElementById('btn-open-folder').addEventListener('click', () => window.electronAPI.openDataFolder());
+
+  trashList.addEventListener('click', (e) => {
+    if (!e.target.closest('button')) return;
+    restoreFromTrash(e.target.closest('.trash-item').dataset.id);
+    renderTrash();
+  });
+  btnEmptyTrash.addEventListener('click', () => {
+    if (!btnEmptyTrash.dataset.confirm) {
+      btnEmptyTrash.dataset.confirm = 'yes';
+      btnEmptyTrash.textContent = 'Click again to delete forever';
+      return;
+    }
+    trash = [];
+    saveTrash();
+    renderTrash();
+    playFluentSound('delete');
+  });
+
+  settingTheme.addEventListener('change', () => setTheme(settingTheme.value));
+  settingSide.addEventListener('change', () => setDockSide(settingSide.value));
+  settingSound.addEventListener('change', () => {
+    toggleSound(settingSound.checked);
+    saveAppState();
+  });
+  settingOnTop.addEventListener('change', () => setAlwaysOnTop(settingOnTop.checked));
+  settingDisplay.addEventListener('change', () => {
+    appState.displayId = Number(settingDisplay.value);
+    saveAppState();
+    window.electronAPI.setDisplay(appState.displayId);
+  });
+  settingAutoStart.addEventListener('change', async () => {
+    const result = await window.electronAPI.setAutoStart(settingAutoStart.checked);
+    settingAutoStart.checked = result.autoStart;
+  });
+
+  /** Keeps everything reachable after a screen or resolution change. */
+  window.addEventListener('resize', () => {
+    if (typeof appState.dockTop === 'number') positionDock(appState.dockTop);
+    if (editorWindow.classList.contains('is-positioned')) {
+      const rect = editorWindow.getBoundingClientRect();
+      editorWindow.style.left = `${Math.max(10, Math.min(rect.left, window.innerWidth - rect.width - 10))}px`;
+      editorWindow.style.top = `${Math.max(10, Math.min(rect.top, window.innerHeight - 80))}px`;
+    }
+    renderPinnedNotes();
+  });
 
   // --- Initialization ---
+  setupNativeWidgetMode();
   loadNotes();
   applyDockSide(currentDockSide);
   renderDockTabs();
   updateSoundUI();
-  setupNativeWidgetMode();
   updateClock();
   setInterval(updateClock, 1000);
+  setInterval(checkReminders, 5000);
 
 })();
