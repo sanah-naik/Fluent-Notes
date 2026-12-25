@@ -217,6 +217,78 @@ const groups = { editor: {
     assert.match(saved('a').content, /^Q/);
     await close();
   },
+  'notes follow their app, on the dock and pinned': async () => {
+    const tabs = () => js(`[...document.querySelectorAll('.dock-tab-item')].map(t => t.dataset.id).join()`);
+    ipcMain.removeHandler('list-open-apps');
+    ipcMain.handle('list-open-apps', () => [{ exe: 'excel.exe', name: 'Excel' }, { exe: 'x.exe', name: '<b>X' }]);
+    await open('p');
+    await click('#btn-note-app');
+    await until(() => js(`document.querySelectorAll('#app-list button').length === 3`), 'app list');
+    await shot('apps');
+    await click('#app-list [data-exe="excel.exe"]');
+    await until(() => saved('p').app, 'app saved');
+    assert.deepStrictEqual(saved('p').app, { exe: 'excel.exe', name: 'Excel' });
+    await close();
+    win.webContents.send('active-app-changed', 'chrome.exe');
+    await sleep(60);
+    assert.strictEqual(await tabs(), 'a,b');
+    assert.ok(await js(`!document.querySelector('.pinned-note-card')`));
+    assert.strictEqual(await js(`document.querySelector('#btn-other-apps').textContent`), '+1');
+    await shot('other-app');
+    await click('#btn-other-apps');
+    assert.strictEqual(await tabs(), 'a,b,p');
+    win.webContents.send('active-app-changed', null);
+    await sleep(60);
+    assert.strictEqual(await tabs(), 'a,b');
+    win.webContents.send('trigger-search');
+    await sleep(60);
+    await type('pinned');
+    assert.strictEqual(await tabs(), 'p');
+    await click('#btn-dock-search-close');
+    win.webContents.send('active-app-changed', 'excel.exe');
+    await sleep(60);
+    assert.strictEqual(await tabs(), 'p,a,b');
+    assert.ok(await isShown('.pinned-note-card'));
+    await open('p');
+    await click('#btn-note-app');
+    await sleep(60);
+    await click('#app-list [data-exe=""]');
+    await until(() => !saved('p').app, 'detached');
+    await close();
+    assert.strictEqual(await tabs(), 'a,b,p');
+  },
+  'repeating reminders come back at their usual time': async () => {
+    await open('b');
+    await js(`document.querySelector('#reminder-repeat').value = 'daily'; 0`);
+    await click('#btn-reminder');
+    await shot('repeat');
+    await click('[data-remind=tomorrow]');
+    await until(() => saved('b').reminderRepeat === 'daily', 'repeat');
+    await close();
+    await sleep(100);
+    const due = disk();
+    const time = new Date(Date.now() - 60000).setSeconds(0, 0);
+    due.find(n => n.id === 'b').reminderAt = time;
+    fs.writeFileSync(file('notes.json'), JSON.stringify(due));
+    await reload();
+    await until(() => js(`!!document.querySelector('.reminder-card')`), 'card');
+    await click('.reminder-card [data-action=snooze]');
+    await until(() => saved('b').reminderBase === time, 'snoozed');
+    await reload();
+    const later = disk();
+    later.find(n => n.id === 'b').reminderAt = Date.now() - 1000;
+    fs.writeFileSync(file('notes.json'), JSON.stringify(later));
+    await reload();
+    await until(() => js(`!!document.querySelector('.reminder-card')`), 'card again');
+    await click('.reminder-card [data-action=dismiss]');
+    const next = new Date(time);
+    next.setDate(next.getDate() + 1);
+    await until(() => saved('b').reminderAt === next.getTime(), 'next day, same time');
+    await open('b');
+    await click('#btn-reminder-clear');
+    await until(() => !saved('b').reminderRepeat, 'cleared');
+    await close();
+  },
   'quick capture saves a note with its reminder': async () => {
     win.webContents.send('trigger-quick-capture');
     await until(() => isShown('#quick-capture'), 'box');

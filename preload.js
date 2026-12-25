@@ -27,10 +27,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getSystemInfo: () => ipcRenderer.invoke('get-system-info'),
   setAutoStart: flag => ipcRenderer.invoke('set-auto-start', flag),
   setDisplay: id => ipcRenderer.invoke('set-display', id),
+  listOpenApps: () => ipcRenderer.invoke('list-open-apps'),
+  watchActiveApp: flag => ipcRenderer.send('watch-active-app', flag),
   openDataFolder: () => ipcRenderer.invoke('open-data-folder'),
 
   // Tray menu and global hotkeys
   onNewNoteTrigger: on('trigger-new-note'),
+  onActiveAppChanged: on('active-app-changed'),
   onQuickCaptureTrigger: on('trigger-quick-capture'),
   onClipTrigger: on('trigger-clip'),
   onSearchTrigger: on('trigger-search'),

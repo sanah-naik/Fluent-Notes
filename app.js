@@ -685,8 +685,50 @@
 
   // --- Render Functions ---
 
+  // --- Notes That Follow Apps ---
+  // undefined: not known (no note uses it, or the browser demo), null: no app in front
+  let activeApp;
+  let isShowingAllApps = false;
+  let isWatchingApps = null;
+
+  /** False when a note belongs to an app that isn't in front right now. */
+  function isInActiveApp(note) {
+    return !note.app || activeApp === undefined || isShowingAllApps || note.app.exe === activeApp;
+  }
+
+  /** Windows is only asked which app is in front while some note needs to know. */
+  function updateAppWatching() {
+    const needed = isElectron && isDiskReady && notes.some(n => n.app);
+    if (needed === isWatchingApps) return;
+    isWatchingApps = needed;
+    if (!needed) activeApp = undefined;
+    if (isElectron) window.electronAPI.watchActiveApp(needed);
+  }
+
+  function onActiveAppChanged(exe) {
+    if (!isWatchingApps) return;
+    activeApp = exe;
+    isShowingAllApps = false;
+    const peeked = notes.find(n => n.id === activePeekId);
+    if (peeked && !isInActiveApp(peeked)) hidePeekCard();
+    renderDockTabsSafely();
+    refreshClickThroughSoon();
+  }
+
+  function renderOtherAppsPill() {
+    const pill = document.getElementById('btn-other-apps');
+    const isFiltering = searchQuery || currentTagFilter !== 'all';
+    const elsewhere = activeApp === undefined || isFiltering ? 0 : notes.filter(n => n.app && n.app.exe !== activeApp).length;
+    pill.classList.toggle('hidden', !elsewhere);
+    pill.textContent = isShowingAllApps ? 'Less' : `+${elsewhere}`;
+    pill.title = isShowingAllApps ? 'Hide notes that belong to other apps'
+      : `${elsewhere} note${elsewhere === 1 ? ' belongs' : 's belong'} to other apps. Click to show.`;
+  }
+
   function getVisibleNotes() {
-    return notes.filter(n => {
+    const isFiltering = searchQuery || (currentTagFilter && currentTagFilter !== 'all');
+    const matches = notes.filter(n => {
+      if (!isFiltering && !isInActiveApp(n)) return false; // searching always looks everywhere
       const matchesSearch = !searchQuery || (
         n.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
         n.content.toLowerCase().includes(searchQuery.toLowerCase())
@@ -694,6 +736,9 @@
       const matchesTag = (currentTagFilter === 'all' || !currentTagFilter) ? true : (n.tag === currentTagFilter);
       return matchesSearch && matchesTag;
     });
+    // Notes for the app in front come first
+    const isForActiveApp = n => !!(n.app && activeApp && n.app.exe === activeApp);
+    return [...matches.filter(isForActiveApp), ...matches.filter(n => !isForActiveApp(n))];
   }
 
   // 1. Render Edge Docked Tabs
@@ -701,8 +746,10 @@
     dockTabList.innerHTML = '';
     edgeStackIndicator.innerHTML = '';
 
+    updateAppWatching();
     const filtered = getVisibleNotes();
     renderTagChips();
+    renderOtherAppsPill();
 
     notesCountBadge.textContent = filtered.length;
     trayNoteCount.textContent = notes.length;
@@ -831,7 +878,7 @@
   // 2. Render Pinned Desktop Notes
   function renderPinnedNotes() {
     pinnedNotesContainer.innerHTML = '';
-    const pinned = notes.filter(n => n.isPinned);
+    const pinned = notes.filter(n => n.isPinned && isInActiveApp(n));
 
     pinned.forEach(note => {
       const card = document.createElement('div');
@@ -1009,7 +1056,8 @@
     }
     peekTitle.textContent = note.title;
     peekBody.innerHTML = formatContentToHtml(note);
-    peekTimestamp.textContent = note.reminderAt ? `⏰ ${formatReminder(note.reminderAt)}` : formatRelativeTime(note.updatedAt);
+    peekTimestamp.textContent = note.reminderAt ? `⏰ ${describeReminder(note)}` : formatRelativeTime(note.updatedAt);
+    if (note.app) peekTimestamp.textContent += ` · ${note.app.name}`;
     btnPeekPin.title = note.isPinned ? 'Unpin from Desktop' : 'Pin to Desktop';
 
     // Apply color theme to peek card
@@ -1123,7 +1171,8 @@
     setEditorContent(note.content, note.formats);
     setEditorFont(note.fontStyle || 'clean');
     updateReminderUI(note);
-    reminderPopover.classList.add('hidden');
+    updateAppUI(note);
+    closeEditorPopovers();
 
     if (note.updatedAt) {
       const timeStr = new Date(note.updatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
@@ -2595,6 +2644,7 @@
       window.electronAPI.onSettingsTrigger(openSettings);
       window.electronAPI.onQuickCaptureTrigger(openQuickCapture);
       window.electronAPI.onClipTrigger(saveClip);
+      window.electronAPI.onActiveAppChanged(onActiveAppChanged);
     }
 
     // Dock search popover
@@ -2739,6 +2789,8 @@
   const reminderInput = document.getElementById('reminder-input');
   const reminderStack = document.getElementById('reminder-stack');
   const btnReminder = document.getElementById('btn-reminder');
+  const reminderRepeat = document.getElementById('reminder-repeat');
+  const appPopover = document.getElementById('app-popover');
   let shownReminders = '';
 
   function formatReminder(time) {
@@ -2763,21 +2815,69 @@
     return d.getTime();
   }
 
+  const REPEAT_LABELS = { daily: 'every day', weekdays: 'weekdays', weekly: 'every week', monthly: 'every month' };
+
+  function describeReminder({ reminderAt, reminderRepeat }) {
+    return formatReminder(reminderAt) + (reminderRepeat ? `, ${REPEAT_LABELS[reminderRepeat]}` : '');
+  }
+
+  function closeEditorPopovers(except) {
+    [editorSizePopover, reminderPopover, appPopover].forEach(popover => {
+      if (popover !== except) popover.classList.add('hidden');
+    });
+  }
+
   function updateReminderUI(note) {
+    reminderRepeat.value = note.reminderRepeat || '';
     btnReminder.classList.toggle('active', !!note.reminderAt);
-    btnReminder.title = note.reminderAt ? `Reminder: ${formatReminder(note.reminderAt)}` : 'Remind me';
+    btnReminder.title = note.reminderAt ? `Reminder: ${describeReminder(note)}` : 'Remind me';
     document.getElementById('btn-reminder-clear').classList.toggle('hidden', !note.reminderAt);
     reminderInput.value = toLocalInputValue(note.reminderAt || reminderPreset('hour'));
   }
 
-  function setReminder(noteId, time) {
+  /** The note fields for a reminder. Monthly ones remember their day, for months that are too short. */
+  function reminderFields(time, repeat, day) {
+    const fields = { reminderAt: time };
+    if (repeat) fields.reminderRepeat = repeat;
+    if (repeat === 'monthly') fields.reminderDay = day || new Date(time).getDate();
+    return fields;
+  }
+
+  function setReminder(noteId, time, repeat) {
     const note = notes.find(n => n.id === noteId);
     if (!note) return;
-    if (time) note.reminderAt = time;
-    else delete note.reminderAt;
+    for (const field of ['reminderAt', 'reminderRepeat', 'reminderDay', 'reminderBase']) delete note[field];
+    if (time) Object.assign(note, reminderFields(time, repeat));
+    onReminderChanged(note);
+  }
+
+  /** Clears a due reminder, or moves a repeating one to its next time. */
+  function finishReminder(noteId) {
+    const note = notes.find(n => n.id === noteId);
+    if (!note) return;
+    if (!note.reminderRepeat) {
+      setReminder(noteId, null);
+      return;
+    }
+    const base = note.reminderBase || note.reminderAt;
+    delete note.reminderBase;
+    note.reminderAt = window.QuickParse.nextRepeat(base, note.reminderRepeat, Date.now(), note.reminderDay);
+    onReminderChanged(note);
+  }
+
+  function snoozeReminder(noteId) {
+    const note = notes.find(n => n.id === noteId);
+    if (!note) return;
+    // A repeating reminder keeps its original time, so snoozing once doesn't shift every later one
+    if (note.reminderRepeat) note.reminderBase = note.reminderBase || note.reminderAt;
+    note.reminderAt = Date.now() + 10 * 60 * 1000;
+    onReminderChanged(note);
+  }
+
+  function onReminderChanged(note) {
     saveNotes();
     renderDockTabs();
-    if (noteId === currentEditingId) updateReminderUI(note);
+    if (note.id === currentEditingId) updateReminderUI(note);
     checkReminders();
   }
 
@@ -2808,18 +2908,26 @@
     const button = e.target.closest('button');
     if (!button) return;
     const id = button.closest('.reminder-card').dataset.id;
-    setReminder(id, button.dataset.action === 'snooze' ? Date.now() + 10 * 60 * 1000 : null);
+    if (button.dataset.action === 'snooze') snoozeReminder(id);
+    else finishReminder(id);
     if (button.dataset.action === 'open') openNoteEditor(id);
   });
 
   btnReminder.addEventListener('click', (e) => {
     e.stopPropagation();
-    editorSizePopover.classList.add('hidden');
+    closeEditorPopovers(reminderPopover);
     reminderPopover.classList.toggle('hidden');
   });
-  btnEditorSizePresets.addEventListener('click', () => reminderPopover.classList.add('hidden'));
+  btnEditorSizePresets.addEventListener('click', () => closeEditorPopovers(editorSizePopover));
   document.addEventListener('click', (e) => {
-    if (!e.target.closest('#reminder-popover')) reminderPopover.classList.add('hidden');
+    if (!e.target.closest('.editor-size-popover')) closeEditorPopovers();
+  });
+  reminderRepeat.addEventListener('change', () => {
+    // Changes a reminder that is already set; otherwise it applies to the time picked next
+    const note = notes.find(n => n.id === currentEditingId);
+    if (!note || !note.reminderAt) return;
+    setReminder(note.id, note.reminderBase || note.reminderAt, reminderRepeat.value);
+    showEditorSaveToast(`⏰ ${describeReminder(note)}`);
   });
   reminderPopover.addEventListener('click', (e) => {
     const button = e.target.closest('button');
@@ -2834,9 +2942,56 @@
     } else if (button.dataset.remind) {
       time = reminderPreset(button.dataset.remind);
     }
-    setReminder(currentEditingId, time);
+    const repeat = time ? reminderRepeat.value : '';
+    setReminder(currentEditingId, time, repeat);
     reminderPopover.classList.add('hidden');
-    showEditorSaveToast(time ? `⏰ ${formatReminder(time)}` : 'Reminder removed');
+    showEditorSaveToast(time ? `⏰ ${describeReminder({ reminderAt: time, reminderRepeat: repeat })}` : 'Reminder removed');
+  });
+
+  // --- Attaching a Note to an App ---
+  const btnNoteApp = document.getElementById('btn-note-app');
+  const appList = document.getElementById('app-list');
+  let openApps = [];
+
+  function updateAppUI(note) {
+    btnNoteApp.classList.toggle('active', !!note.app);
+    btnNoteApp.title = note.app ? `Shows only with ${note.app.name}` : 'Show only with an app';
+  }
+
+  function renderAppList(note) {
+    const current = note.app ? note.app.exe : '';
+    const choices = openApps.some(a => a.exe === current) || !note.app ? openApps : [note.app, ...openApps];
+    appList.innerHTML = [{ exe: '', name: 'Always' }, ...choices].map(a =>
+      `<button class="size-preset-btn${a.exe === current ? ' active' : ''}" data-exe="${Fmt.escapeHtml(a.exe)}">${a.exe ? 'With ' : ''}${Fmt.escapeHtml(a.name)}</button>`).join('');
+  }
+
+  btnNoteApp.classList.toggle('hidden', !isElectron);
+  btnNoteApp.addEventListener('click', async (e) => {
+    e.stopPropagation();
+    closeEditorPopovers(appPopover);
+    if (!appPopover.classList.toggle('hidden')) {
+      openApps = await window.electronAPI.listOpenApps();
+      const note = notes.find(n => n.id === currentEditingId);
+      if (note) renderAppList(note);
+    }
+  });
+  appList.addEventListener('click', (e) => {
+    const button = e.target.closest('button');
+    const note = notes.find(n => n.id === currentEditingId);
+    if (!button || !note) return;
+    const chosen = [...openApps, note.app].find(a => a && a.exe === button.dataset.exe);
+    if (chosen) note.app = { exe: chosen.exe, name: chosen.name };
+    else delete note.app;
+    saveNotes();
+    updateAppUI(note);
+    renderDockTabs();
+    closeEditorPopovers();
+    showEditorSaveToast(chosen ? `Shows only with ${chosen.name}` : 'Always shows');
+  });
+  document.getElementById('btn-other-apps').addEventListener('click', () => {
+    isShowingAllApps = !isShowingAllApps;
+    renderDockTabs();
+    refreshClickThroughSoon();
   });
 
   // --- Quick Capture ---
@@ -2860,7 +3015,7 @@
     if (!quickInput.value.trim()) ignoreQuickReminder = false;
     const found = findQuickReminder();
     quickReminder.classList.toggle('hidden', !found);
-    if (found) quickReminder.firstElementChild.textContent = `⏰ ${formatReminder(found.time)}`;
+    if (found) quickReminder.firstElementChild.textContent = `⏰ ${describeReminder({ reminderAt: found.time, reminderRepeat: found.repeat })}`;
     quickInput.style.height = 'auto';
     quickInput.style.height = `${Math.min(quickInput.scrollHeight, 160)}px`;
   }
@@ -2891,7 +3046,7 @@
     const found = findQuickReminder();
     // The full text is always kept, so a misread time never loses any words
     const fields = { title: titleFrom((found && found.text) || text), content: text };
-    if (found) fields.reminderAt = found.time;
+    if (found) Object.assign(fields, reminderFields(found.time, found.repeat, found.repeatDay));
     const note = createNewNote(fields);
     quickInput.value = '';
     ignoreQuickReminder = false;

@@ -16,9 +16,10 @@
 
   const RELATIVE = /\bin\s+(an?|half an|\d{1,3})\s*(minutes?|mins?|hours?|hrs?|h|days?|weeks?)\b/i;
   // "sat" and "sun" alone are ordinary words, so they need "on", "next" or "this" in front
-  const WEEKDAY = /\b(?:(on|next|this)\s+)?(sunday|monday|tuesday|wednesday|thursday|friday|saturday|mon|tues?|wed|thu(?:rs?)?|fri)\b|\b(on|next|this)\s+(sat|sun)\b/i;
+  const WEEKDAY = /\b(?:(on|next|this|every)\s+)?(sunday|monday|tuesday|wednesday|thursday|friday|saturday|mon|tues?|wed|thu(?:rs?)?|fri)\b|\b(on|next|this|every)\s+(sat|sun)\b/i;
   const NEAR_DAY = /\b(today|tonight|tomorrow|tmrw?|next week)\b/i;
-  const DAY_PART = /\b(?:(?:in the|this)\s+)?(morning|afternoon|evening|night)\b/i;
+  const DAY_PART = /\b(?:(?:in the|this|every)\s+)?(morning|afternoon|evening|night)\b/i;
+  const EVERY = /\bevery\s+(day|weekday|week|month)\b(?:\s+on\s+the\s+(\d{1,2})(?:st|nd|rd|th)?\b)?/i;
   const DAY_MONTH = new RegExp(`\\b(?:on\\s+)?(\\d{1,2})(?:st|nd|rd|th)?\\s+(?:of\\s+)?${MONTH}\\b`, 'i');
   const MONTH_DAY = new RegExp(`\\b(?:on\\s+)?${MONTH}\\s+(\\d{1,2})(?:st|nd|rd|th)?\\b(?!:)`, 'i');
   const CLOCK = /(?:\b(?:at|by)\s+|@\s*)?\b(?:(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b|(\d{1,2}):(\d{2})\b(?![:\d])|(noon|midday)\b)/i;
@@ -79,13 +80,35 @@
     return { m, hour: hour >= 1 && hour <= 7 ? hour + 12 : hour, minute: 0, spoken: hour };
   }
 
-  /** Returns { time, text } where text is the input without the time phrase, or null. */
+  const REPEATS = { day: 'daily', weekday: 'weekdays', week: 'weekly', month: 'monthly' };
+
+  /**
+   * The next time a repeating reminder is due after `now`, keeping its time of day.
+   * `day` is the day of the month for monthly ones, so the 31st returns to the 31st after a short month.
+   */
+  function nextRepeat(from, repeat, now = Date.now(), day = new Date(from).getDate()) {
+    const date = new Date(from);
+    do {
+      if (repeat === 'monthly') {
+        date.setDate(1);
+        date.setMonth(date.getMonth() + 1);
+        date.setDate(Math.min(day, new Date(date.getFullYear(), date.getMonth() + 1, 0).getDate()));
+      } else {
+        date.setDate(date.getDate() + (repeat === 'weekly' ? 7 : 1));
+      }
+    } while (date.getTime() <= now || (repeat === 'weekdays' && date.getDay() % 6 === 0));
+    return date.getTime();
+  }
+
+  /** Returns { time, text, repeat } where text is the input without the time phrase, or null. */
   function parseReminder(input, nowMs = Date.now()) {
     const now = new Date(nowMs);
     // Blank out links, keeping positions, so numbers inside them are not read as times
     const text = input.replace(/https?:\/\/\S+/g, url => ' '.repeat(url.length));
     const found = [];
     let time = null;
+    let repeat = null;
+    let repeatDay;
 
     const relative = text.match(RELATIVE);
     const unit = relative && relative[2][0].toLowerCase();
@@ -99,10 +122,24 @@
         : findDay(text, now);
       const clock = findClock(text);
       let part = text.match(DAY_PART);
-      if (part && !day && !/^this/i.test(part[0])) part = null; // "morning run" is not a time
-      if (!day && !clock && !part) return null;
+      if (part && !day && !/^(this|every)/i.test(part[0])) part = null; // "morning run" is not a time
+      const every = text.match(EVERY);
+      if (!day && !clock && !part && !every) return null;
+      if (every) {
+        found.push(every);
+        repeat = REPEATS[every[1].toLowerCase()];
+      } else if (day && /^every/i.test(day.m[0])) {
+        repeat = 'weekly';
+      } else if (part && /^every/i.test(part[0])) {
+        repeat = 'daily';
+      }
 
       const date = day ? new Date(day.date) : dayAfter(now, 0);
+      if (every && every[2] && repeat === 'monthly') {
+        repeatDay = Number(every[2]);
+        if (repeatDay < 1 || repeatDay > 31) return null;
+        date.setDate(Math.min(repeatDay, new Date(date.getFullYear(), date.getMonth() + 1, 0).getDate()));
+      }
       if (day) found.push(day.m);
       if (part) found.push(part);
       if (clock) {
@@ -119,21 +156,26 @@
       }
       time = date.getTime();
       if (time <= nowMs) {
-        if (day && day.repeatsWeekly) time = date.setDate(date.getDate() + 7);
+        if (repeat && !day) time = repeatDay ? nextRepeat(time, repeat, nowMs, repeatDay) : date.setDate(date.getDate() + 1);
+        else if (day && day.repeatsWeekly) time = date.setDate(date.getDate() + 7);
         else if (!day && !part) time = date.setDate(date.getDate() + 1);
         else if (!clock) time = nowMs + 60 * MINUTE; // "today" or "tonight", already late
         else return null;
       }
     }
     if (!(time > nowMs)) return null;
+    if (repeat === 'weekdays' && new Date(time).getDay() % 6 === 0) time = nextRepeat(time, repeat, nowMs);
 
     let rest = input;
     found.sort((a, b) => b.index - a.index).forEach(m => {
       rest = rest.slice(0, m.index) + rest.slice(m.index + m[0].length);
     });
     rest = rest.replace(/[ \t]{2,}/g, ' ').replace(/\s+([,.;!?])/g, '$1').replace(/^[\s,;:-]+|[\s,;:-]+$/g, '');
-    return { time, text: rest };
+    const result = { time, text: rest };
+    if (repeat) result.repeat = repeat;
+    if (repeatDay) result.repeatDay = repeatDay;
+    return result;
   }
 
-  return { parseReminder };
+  return { parseReminder, nextRepeat };
 });
